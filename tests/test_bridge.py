@@ -228,10 +228,77 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.server.prompt["1"]["inputs"]["request_id"], RID)
         self.assertEqual(self.invoke("recent")["data"]["attempts"][0]["id"], RID)
         self.assertEqual(self.call(*args, expected=4)["error"]["code"], "JOB_EXISTS")
-        self.server.job = None
-        self.assertEqual(self.call(*args, expected=4)["error"]["code"], "REQUEST_RECORDED")
         self.assertEqual([path for _, path, wake in self.server.calls if wake], ["system_stats"])
         self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
+
+    def test_explicit_same_id_after_verified_missing(self):
+        args = ["kimodo", "walk", "--request-id", RID, "--submit-only"]
+        self.call(*args)
+        self.server.job = None
+        missing = self.call("status", RID, expected=4)
+        self.assertIsNone(missing["error"]["next_command"])
+        self.assertEqual(self.call(*args)["data"]["id"], RID)
+        self.assertEqual(len(self.invoke("recent")["data"]["attempts"]), 1)
+
+    def test_post_acceptance_error_is_not_a_retryable_submit(self):
+        with patch(
+            "comfy_bridge.jobs.wait",
+            side_effect=BridgeError(
+                "CONNECTION_FAILED",
+                "broken",
+                retry=True,
+                exit_code=3,
+                next_command="comfy-bridge doctor",
+            ),
+        ):
+            failure = self.call("kimodo", "walk", "--request-id", RID, expected=3)
+        self.assertEqual(failure["data"], {"id": RID, "submitted": True})
+        self.assertFalse(failure["error"]["retryable"])
+        self.assertEqual(failure["error"]["next_command"], "comfy-bridge fetch " + RID)
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
+
+    def test_post_acceptance_protocol_error_retains_id(self):
+        with patch("comfy_bridge.jobs.wait", side_effect=ValueError):
+            failure = self.call("kimodo", "walk", "--request-id", RID, expected=3)
+        self.assertEqual(failure["data"], {"id": RID, "submitted": True})
+        self.assertFalse(failure["error"]["retryable"])
+        self.assertIn(RID, failure["error"]["next_command"])
+
+    def test_passive_reconnect_and_limit(self):
+        from comfy_bridge.jobs import wait
+        from comfy_bridge.transport import unavailable
+
+        with (
+            patch.object(self.client, "lookup", side_effect=[unavailable(), receipt()]),
+            patch.object(self.client, "reconnect", wraps=self.client.reconnect) as restore,
+            patch("comfy_bridge.jobs.time.sleep"),
+        ):
+            self.assertEqual(wait(self.client, RID, 30), receipt())
+            restore.assert_called_once()
+        with (
+            patch.object(self.client, "lookup", side_effect=unavailable()) as lookup,
+            patch("comfy_bridge.jobs.time.sleep"),
+        ):
+            with self.assertRaises(BridgeError):
+                wait(self.client, RID, 30)
+            self.assertEqual(lookup.call_count, 4)
+        self.assertTrue(all(call == ("GET", "comfy3d/health", None) for call in self.server.calls))
+
+    def test_health_schema_and_finite_json(self):
+        for idle in [None, 0, 1.5]:
+            self.server.health = dict(HEALTH, idle_seconds=idle)
+            self.assertEqual(self.call("doctor")["data"]["idle_seconds"], idle)
+        for idle in [False, -1, float("nan"), float("inf")]:
+            self.server.health = dict(HEALTH, idle_seconds=idle)
+            self.assertEqual(self.call("doctor", expected=3)["error"]["code"], "GATEWAY_MISMATCH")
+        self.server.health = HEALTH
+        self.server.job = dict(receipt(), progress=float("nan"))
+        self.assertEqual(self.call("status", RID, expected=3)["error"]["code"], "PROTOCOL_ERROR")
+
+    def test_unusual_input_round_trip(self):
+        prompt = '한 걸음 & "pause" | 100% %PATH%\\path\nThen turn.'
+        self.call("kimodo", prompt, "--submit-only")
+        self.assertEqual(self.server.prompt["1"]["inputs"]["prompt"], prompt)
 
     def test_lost_submission_response(self):
         self.server.disconnect = True

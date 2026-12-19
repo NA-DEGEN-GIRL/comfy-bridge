@@ -81,7 +81,12 @@ def save(target, size, digest, chunks):
             )
         # Create-if-absent on the same filesystem. A concurrent fetch cannot clobber a file.
         try:
-            os.link(temp, target)
+            if os.name == "nt":
+                # Windows rename refuses replacement, including on volumes without hard links.
+                os.rename(temp, target)
+                temp = None
+            else:
+                os.link(temp, target)
         except FileExistsError:
             if not same_file(target, size, digest):
                 raise

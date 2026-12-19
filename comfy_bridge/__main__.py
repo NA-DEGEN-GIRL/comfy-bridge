@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import signal
 import sys
 
 from . import VERSION, BridgeError
@@ -76,16 +77,19 @@ def parser():
             default=0,
             help="seconds to wait if the selected GPU is busy",
         )
-        add_download(p)
+        add_download(p, timeout=120)
     return root
 
 
-def add_download(p):
+def add_download(p, timeout=3600):
     p.add_argument(
         "--out", default="comfy-bridge-results", help="parent of the job-specific result folder"
     )
     p.add_argument(
-        "--timeout", type=integer(0, 604800), default=3600, help="job wait budget in seconds"
+        "--timeout",
+        type=integer(0, 604800),
+        default=timeout,
+        help=f"job wait budget in seconds (default {timeout})",
     )
 
 
@@ -124,6 +128,8 @@ def main(argv=None):
         error = BridgeError("PROTOCOL_ERROR", "Invalid response or data.", exit_code=3)
     if error:
         data = {"id": error.job_id} if error.job_id else None
+        if data and error.submitted is not None:
+            data["submitted"] = error.submitted
     envelope = dict(
         schema_version=1,
         ok=not error,
@@ -135,5 +141,12 @@ def main(argv=None):
     return error.exit_code if error else 0
 
 
+def entrypoint():
+    for name in ("SIGHUP", "SIGTERM"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.default_int_handler)
+    return main()
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(entrypoint())

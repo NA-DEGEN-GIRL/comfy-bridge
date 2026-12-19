@@ -6,7 +6,7 @@ This client targets an existing **Comfy3D gateway** with durable job receipts an
 
 ## Install from a Git checkout
 
-Use a trusted checkout and a stable system Python. Run the installer again after updating the checkout. It uses Git to package the committed client into a standalone Python zip application. It requires no package manager, activated environment, GUI or background tunnel.
+Use a trusted checkout and a stable system Python. Run the installer again after updating the checkout. It uses Git to package the committed client into a standalone Python zip application. Windows uses the native console launcher in standard CPython's bundled `ensurepip` wheel. No package download, activated environment, GUI or background tunnel is needed.
 
 ```sh
 # Linux
@@ -47,7 +47,7 @@ comfy-bridge views mesh.glb --submit-only
 comfy-bridge segment VIEWS_ID --view 0 --parts points.json --submit-only
 ```
 
-Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed TRELLIS.2 or segment IDs can replace GLB paths for `rig` and `views`. The same ID works on both clients connected to the same gateway. Use a local filesystem with hard-link support, such as NTFS or ext4, for atomic no-clobber downloads.
+Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed TRELLIS.2 or segment IDs can replace GLB paths for `rig` and `views`. The same ID works on both clients connected to the same gateway. Windows uses a no-replace rename for downloads. On Linux use a filesystem with hard-link support, such as ext4.
 
 | Command | Model or step | Result |
 | --- | --- | --- |

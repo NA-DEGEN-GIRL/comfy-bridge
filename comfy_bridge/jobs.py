@@ -17,6 +17,21 @@ def journal():
     return user_dir("state") / "journal"
 
 
+def validate_attempt(path, rid, task):
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        if entry["id"] == rid and entry["task"] == task:
+            return
+    except (OSError, KeyError, ValueError, TypeError, RecursionError):
+        pass
+    raise BridgeError(
+        "REQUEST_CONFLICT",
+        "This ID has a different or unreadable local record.",
+        exit_code=4,
+        job_id=rid,
+    )
+
+
 def record(rid, task):
     folder = journal()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -27,13 +42,9 @@ def record(rid, task):
             stream.flush()
             os.fsync(stream.fileno())
     except FileExistsError:
-        raise BridgeError(
-            "REQUEST_RECORDED",
-            "This ID has a previous local submission attempt. Check status.",
-            exit_code=4,
-            job_id=rid,
-            next_command="comfy-bridge status " + rid,
-        ) from None
+        # A caller explicitly reusing an ID must have passed the live 404 check.
+        # The gateway's atomic reservation, not this host-local journal, arbitrates races.
+        validate_attempt(path, rid, task)
 
 
 def recent(limit):
@@ -63,15 +74,31 @@ def lookup(client, rid):
                 "No job found. Verify the gateway and ID before resubmitting.",
                 exit_code=4,
                 job_id=rid,
-                next_command="comfy-bridge status " + rid,
             ) from None
         raise
 
 
 def wait(client, rid, timeout):
     deadline = time.monotonic() + timeout
+    retries, reconnect = 0, False
     while True:
-        result = lookup(client, rid)
+        try:
+            if reconnect:
+                client.reconnect()
+            result = lookup(client, rid)
+            retries, reconnect = 0, False
+        except BridgeError as exc:
+            delay = 2**retries
+            if (
+                exc.code not in {"CONNECTION_FAILED", "SERVICE_UNAVAILABLE", "TUNNEL_FAILED"}
+                or retries >= 3
+                or time.monotonic() + delay >= deadline
+            ):
+                raise
+            reconnect = reconnect or exc.code != "SERVICE_UNAVAILABLE"
+            retries += 1
+            time.sleep(delay)
+            continue
         if result["status"] == "completed":
             return result
         if result["status"] == "failed":
@@ -121,14 +148,9 @@ def submit(client, args, inputs, rid):
                 job_id=rid,
                 next_command="comfy-bridge status " + rid,
             )
-        if (journal() / (rid + ".json")).exists():
-            raise BridgeError(
-                "REQUEST_RECORDED",
-                "This ID has a previous local submission attempt. Check status.",
-                exit_code=4,
-                job_id=rid,
-                next_command="comfy-bridge status " + rid,
-            )
+        prior = journal() / (rid + ".json")
+        if prior.exists():
+            validate_attempt(prior, rid, args.cmd)
     if dependency:
         previous, tasks = dependency
         result = lookup(client, previous)
@@ -190,22 +212,35 @@ def execute(client, args, inputs):
         return fetch(client, wait(client, rid, args.timeout), Path(args.out))
     except BridgeError as exc:
         exc.job_id = rid
-        if not exc.next_command:
+        if exc.code not in {"JOB_FAILED", "JOB_NOT_FOUND"}:
             exc.next_command = "comfy-bridge fetch " + rid
+        if args.cmd in TASKS:
+            exc.retry = False
+            exc.submitted = True
         raise
-    except OSError:
-        raise BridgeError(
-            "LOCAL_IO",
-            "Cannot write result files. Check the directory and available space.",
-            exit_code=5,
-            job_id=rid,
-            next_command="comfy-bridge fetch " + rid + " --out DIR",
-        ) from None
-    except KeyboardInterrupt:
-        raise BridgeError(
-            "INTERRUPTED",
-            "Local wait interrupted. The server job may continue.",
-            exit_code=130,
-            job_id=rid,
-            next_command="comfy-bridge status " + rid,
-        ) from None
+    except (OSError, KeyboardInterrupt, ValueError, TypeError, KeyError, RecursionError) as exc:
+        if isinstance(exc, KeyboardInterrupt):
+            error = BridgeError(
+                "INTERRUPTED",
+                "Local wait interrupted. The server job may continue.",
+                exit_code=130,
+                next_command="comfy-bridge status " + rid,
+            )
+        elif isinstance(exc, OSError):
+            error = BridgeError(
+                "LOCAL_IO",
+                "Cannot write result files. Check the directory and available space.",
+                exit_code=5,
+                next_command="comfy-bridge fetch " + rid + " --out DIR",
+            )
+        else:
+            error = BridgeError(
+                "PROTOCOL_ERROR",
+                "Invalid job response.",
+                exit_code=3,
+                next_command="comfy-bridge status " + rid,
+            )
+        error.job_id = rid
+        if args.cmd in TASKS:
+            error.submitted = True
+        raise error from None

@@ -2,11 +2,13 @@
 
 import http.client
 import json
+import math
+import re
 import socket
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from urllib.parse import urlencode
 
 from . import BridgeError, check_id
@@ -47,6 +49,8 @@ def tunnel(cfg):
         "BatchMode=yes",
         "-o",
         "ExitOnForwardFailure=yes",
+        "-o",
+        "ClearAllForwardings=no",
         "-o",
         "ConnectTimeout=10",
         "-o",
@@ -100,14 +104,37 @@ def connect(cfg):
     if cfg.transport == "direct":
         yield Client(cfg.port)
     elif cfg.transport == "ssh":
-        with tunnel(cfg) as port:
-            yield Client(port)
+        with ExitStack() as active:
+
+            def forward():
+                active.close()
+                return active.enter_context(tunnel(cfg))
+
+            yield Client(forward(), forward)
     else:
         raise BridgeError("INVALID_CONFIG", "An explicit transport is required.")
 
 
 def protocol_error(message="Invalid gateway response."):
     return BridgeError("PROTOCOL_ERROR", message, exit_code=3)
+
+
+def finite_number(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("Invalid JSON number")
+    return value
+
+
+def rejection_code(body):
+    # Report only a machine error type. Bodies can include user inputs or server paths.
+    try:
+        code = json.loads(body)["error"]["type"]
+        if isinstance(code, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,80}", code):
+            return " " + code
+    except (KeyError, ValueError, TypeError, RecursionError):
+        pass
+    return ""
 
 
 def decode(response):
@@ -127,13 +154,13 @@ def decode(response):
     if response.status != 200:
         raise BridgeError(
             "REQUEST_REJECTED" if 400 <= response.status < 500 else "HTTP_ERROR",
-            f"Gateway returned HTTP {response.status}.",
+            f"Gateway returned HTTP {response.status}." + rejection_code(body),
             exit_code=3,
         )
     if len(body) > 4 * 1024**2:
         raise protocol_error("JSON response is too large.")
     try:
-        value = json.loads(body)
+        value = json.loads(body, parse_float=finite_number, parse_constant=finite_number)
     except (ValueError, RecursionError):
         raise protocol_error() from None
     if not isinstance(value, dict):
@@ -142,8 +169,14 @@ def decode(response):
 
 
 class Client:
-    def __init__(self, port):
+    def __init__(self, port, forward=None):
         self.port = port
+        self.forward = forward
+
+    def reconnect(self):
+        if self.forward:
+            self.port = self.forward()
+        self.health()
 
     @contextmanager
     def connection(self, timeout=160):
@@ -176,10 +209,12 @@ class Client:
                 raise
             value = {}
         # The current gateway has no build/version field. Check its identifying contract.
+        idle = value.get("idle_seconds")
         if (
             value.get("service") != "Comfy3D"
             or type(value.get("backend")) is not bool
-            or type(value.get("idle_seconds")) is not int
+            or "idle_seconds" not in value
+            or (idle is not None and (type(idle) not in (int, float) or idle < 0))
         ):
             raise BridgeError(
                 "GATEWAY_MISMATCH",

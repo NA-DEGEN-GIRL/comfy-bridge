@@ -6,6 +6,7 @@ import os
 import shlex
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import zipfile
 from pathlib import Path
@@ -28,7 +29,9 @@ def build():
     with zipfile.ZipFile(io.BytesIO(source)) as tree, zipfile.ZipFile(output, "w") as app:
         app.comment = ARCHIVE
         files = {k: tree.read(k) for k in tree.namelist() if k.endswith(".py") and k.count("/") == 1}
-        files["__main__.py"] = b"from comfy_bridge.__main__ import main\nraise SystemExit(main())\n"
+        files["__main__.py"] = (
+            b"from comfy_bridge.__main__ import entrypoint\nraise SystemExit(entrypoint())\n"
+        )
         files["comfy_bridge/_build.py"] = f'REVISION = "{commit}"\n'.encode()
         for name, content in sorted(files.items()):
             info = zipfile.ZipInfo(name, (2024, 1, 1, 0, 0, 0))
@@ -52,35 +55,58 @@ def atomic(path, data, mode):
             tmp.unlink(missing_ok=True)
 
 
+def windows_launcher(payload):
+    """Use the native console launcher in the interpreter's bundled pip wheel."""
+    import ensurepip
+
+    platform = sysconfig.get_platform()
+    stub = {"win-amd64": "t64", "win-arm64": "t64-arm", "win32": "t32"}.get(platform)
+    wheels = Path(ensurepip.__file__).parent / "_bundled"
+    for wheel in sorted(wheels.glob("pip-*.whl"), reverse=True):
+        with zipfile.ZipFile(wheel) as bundle:
+            name = f"pip/_vendor/distlib/{stub}.exe"
+            if name in bundle.namelist():
+                # Use CreateProcess argument passing. A batch file would reparse prompts and paths.
+                shebang = f'#!"{sys.executable}" -I -X utf8\n'.encode()
+                return bundle.read(name) + shebang + payload
+    raise SystemExit(
+        "The Windows installer needs a standard CPython distribution with bundled ensurepip."
+    )
+
+
+def managed_archive(path):
+    if path.is_symlink():
+        return False
+    if not path.exists():
+        return True
+    if not zipfile.is_zipfile(path):
+        return False
+    with zipfile.ZipFile(path) as archive:
+        return archive.comment == ARCHIVE
+
+
 def install(prefix):
     if sys.version_info < (3, 11):  # noqa: UP036 - guard the standalone installer
         raise SystemExit("Python 3.11 or newer is required.")
     commit, payload = build()
     app = prefix / "share" / "comfy-bridge" / "client.pyz"
     windows = os.name == "nt"
-    exe = prefix / "bin" / ("comfy-bridge.cmd" if windows else "comfy-bridge")
-    if exe.is_symlink() or (exe.exists() and MARK.encode() not in exe.read_bytes()[:200]):
-        raise SystemExit("Refusing to replace an unmanaged launcher.")
-    if app.is_symlink():
-        raise SystemExit("Refusing to replace a linked archive.")
-    if app.exists():
-        with zipfile.ZipFile(app) as old:
-            if old.comment != ARCHIVE:
-                raise SystemExit("Refusing to replace an unmanaged archive.")
+    exe = prefix / "bin" / ("comfy-bridge.exe" if windows else "comfy-bridge")
+    if not managed_archive(app):
+        raise SystemExit("Refusing to replace an unmanaged archive.")
     if windows:
-        python = sys.executable.replace("%", "%%")
-        launcher = (
-            f"@rem {MARK}\r\n@echo off\r\nsetlocal DisableDelayedExpansion\r\n"
-            f'"{python}" -I -X utf8 "%~dp0..\\share\\comfy-bridge\\client.pyz" %*\r\n'
-            "exit /b %errorlevel%\r\n"
-        )
+        if not managed_archive(exe):
+            raise SystemExit("Refusing to replace an unmanaged launcher.")
+        launcher = windows_launcher(payload)
     else:
+        if exe.is_symlink() or (exe.exists() and MARK.encode() not in exe.read_bytes()[:200]):
+            raise SystemExit("Refusing to replace an unmanaged launcher.")
         launcher = (
             f"#!/bin/sh\n# {MARK}\n"
             f'exec {shlex.quote(sys.executable)} -I -X utf8 {shlex.quote(str(app))} "$@"\n'
-        )
+        ).encode()
     atomic(app, payload, 0o600)
-    atomic(exe, launcher.encode(), 0o700)
+    atomic(exe, launcher, 0o700)
     print(json.dumps({"revision": commit, "launcher": str(exe), "archive": str(app)}))
 
 

@@ -19,7 +19,7 @@ On failure, `error` contains `code`, `message`, `retryable` and `next_command`. 
 | 5 | Local I/O, unsafe path, conflict or integrity error | Keep existing files and retry fetch into a suitable location |
 | 130 | Interrupted client | Consult the recorded job ID and status |
 
-`retryable` applies to recovery of the current operation. It never authorizes submitting another GPU job after a possible acceptance. `--timeout` limits polling for job completion, including a zero-second one-shot check. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
+`retryable` applies to the current operation. After a task is accepted, a wait or download failure sets `data.submitted` to true, keeps the ID and disables replay of the task. Use `fetch` with that ID. `--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 120 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
 
 ## Submission lifecycle
 
@@ -28,12 +28,13 @@ On failure, `error` contains `code`, `message`, `retryable` and `next_command`. 
 3. Prepare with `GET /api/system_stats` and the explicit wake header. Verify the specific node via `GET /api/object_info/Comfy3D_TASK`. Upload any local file as a multipart part named `image` to `POST /api/upload/image`, using a random file name.
 4. Record the request ID locally before `POST /api/prompt`. The graph contains exactly one supported node with its `request_id`. A successful submission returns both the bridge job ID and a ComfyUI prompt ID. Use the bridge ID for all recovery. The gateway reserves IDs before forwarding prompts and rejects duplicates.
 5. Read `GET /api/comfy3d/jobs/ID` for queued, running, completed or failed state. The gateway serves stored jobs and `GET /api/view` artifacts even with ComfyUI asleep. Results must match the requested job, output subfolder, declared size and SHA-256.
-6. Write verified files using a temporary file and atomic, no-replace hard link in the destination. An existing matching file is reused. A different file is preserved. The completed download is marked by a local `receipt.json`. Partial verified files are reusable after interruption.
+6. Write verified files using a temporary file and an atomic no-replace rename on Windows or a hard link on Linux. An existing matching file is reused. A different file is preserved. The completed download is marked by a local `receipt.json`. Partial verified files are reusable after interruption.
 
 ## Recovery
 
 - `comfy-bridge recent --limit 10` lists local attempts by time. The journal records ID, task and time only. A local record proves an attempt was prepared and does not guarantee acceptance.
-- With `JOB_EXISTS`, `REQUEST_RECORDED` or `SUBMISSION_UNKNOWN`, query the ID. After a lost response, an immediate 404 may be temporary. Verify the gateway and retry the lookup before considering a new ID.
+- With `JOB_EXISTS` or `SUBMISSION_UNKNOWN`, query the ID. After a lost response, an immediate 404 may be temporary. Verify the gateway and repeat the lookup. If absence is confirmed, the caller can explicitly repeat the original task using the same `--request-id`. The CLI checks the gateway again. A conflicting task in the local journal blocks reuse. The server is the final authority on ID reservations.
+- Polling retries transient connection or availability failures up to three times, with 1, 2 and 4 second delays. Reconnecting uses a fresh health check. Prompt submission is never automatically replayed.
 - With `WAIT_TIMEOUT`, wait or fetch the same ID again. Closing a terminal does not cancel a submitted server job.
 - With `OUTPUT_CONFLICT`, keep the old directory and choose a different output parent. With `INTEGRITY_MISMATCH`, fetch again and check server storage if it persists.
 - The journal lives below `%LOCALAPPDATA%\comfy-bridge\journal` or `$XDG_STATE_HOME/comfy-bridge/journal` (default `~/.local/state/comfy-bridge/journal`). It is local to the submitter. A second connected machine only needs the job ID to fetch.

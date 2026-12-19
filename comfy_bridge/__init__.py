@@ -14,6 +14,7 @@ class BridgeError(Exception):
         self.retry = retry
         self.next_command = next_command
         self.job_id = job_id
+        self.submitted = None
 
     def details(self):
         return dict(

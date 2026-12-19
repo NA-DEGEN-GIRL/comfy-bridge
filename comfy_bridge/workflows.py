@@ -98,7 +98,7 @@ def catalog():
             "--submit-only": "return after acceptance",
             "--request-id": "32 lowercase hex characters",
             "--gpu-wait": "seconds to retry busy GPU, default 0",
-            "--timeout": "job wait in seconds, default 3600",
+            "--timeout": "job wait in seconds, default 120 on submit or 3600 on fetch",
             "--out": "local parent directory, default ./comfy-bridge-results",
         },
         "max_upload_bytes": MAX_FILE,
