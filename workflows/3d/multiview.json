@@ -1,0 +1,16 @@
+{
+  "1": {
+    "class_type": "Comfy3D_multiview",
+    "inputs": {
+      "front": "front.png",
+      "left": "left.png",
+      "back": "back.png",
+      "right": "right.png",
+      "engine": "pixal3d",
+      "resolution": 1024,
+      "fov": 20.0,
+      "seed": 42,
+      "request_id": ""
+    }
+  }
+}

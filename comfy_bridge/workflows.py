@@ -8,17 +8,107 @@ from pathlib import Path
 from . import JOB_ID, BridgeError, check_id
 
 SEED = {"type": "int", "min": 0, "max": 2147483647, "default": 42}
-GLB = {"type": "source", "extensions": [".glb"], "job_types": ["trellis", "segment"]}
+GLB = {
+    "type": "source",
+    "extensions": [".glb"],
+    "job_types": ["trellis", "multiview", "segment"],
+}
+IMAGE = {"type": "source", "extensions": [".png", ".webp", ".jpg", ".jpeg"]}
+MOTION = {"type": "job_id", "job_types": ["kimodo", "gemx", "transition"]}
+PART = {"type": "text", "default": "", "max_chars": 64}
 TASKS = {
     "trellis": {
         "model": "TRELLIS.2",
         "output": "textured GLB",
         "inputs": {
-            "source": {"type": "source", "extensions": [".png", ".webp", ".jpg", ".jpeg"]},
+            "source": IMAGE,
             "resolution": {"type": "int", "choices": [512, 1024, 1536], "default": 512},
-            "atlas": {"type": "int", "choices": [512, 1024, 2048, 4096], "default": 1024},
+            "atlas": {
+                "type": "int",
+                "choices": [512, 1024, 2048, 4096],
+                "default": 1024,
+            },
             "seed": SEED,
         },
+    },
+    "multiview": {
+        "model": "TRELLIS.2 or Pixal3D, matched front and one to three side/back views",
+        "output": "GLB, model statistics and input thumbnails",
+        "inputs": {
+            "front": IMAGE,
+            "left": dict(IMAGE, default=""),
+            "back": dict(IMAGE, default=""),
+            "right": dict(IMAGE, default=""),
+            "engine": {
+                "type": "text",
+                "choices": ["trellis", "pixal3d"],
+                "required_flag": True,
+            },
+            "resolution": {"type": "int", "choices": [512, 1024], "default": 1024},
+            "fov": {"type": "float", "min": 1.0, "max": 170.0, "default": 20.0},
+            "seed": SEED,
+        },
+        "constraints": {
+            "at_least_one_of": ["left", "back", "right"],
+            "camera_azimuth_degrees": {
+                "front": 0,
+                "left": 90,
+                "back": 180,
+                "right": 270,
+            },
+            "square_image_side_pixels": [32, 4096],
+            "by_engine": {
+                "pixal3d": {"resolution": [1024]},
+                "trellis": {
+                    "resolution": [512, 1024],
+                    "ignored_default_only": {"fov": 20},
+                },
+            },
+        },
+        "rules": [
+            "Supply front plus at least one of left/back/right, at 90-degree intervals.",
+            "Left is the subject's left side (+X camera for a +Z-facing subject, Y up).",
+            "Use aligned square views with alpha or black backgrounds. FOV is for Pixal3D.",
+            "Pixal3D uses 1024. TRELLIS uses 512 or 1024.",
+        ],
+    },
+    "transition": {
+        "model": "MotionBricks or Kimodo, motion in-betweening",
+        "output": "joined BVH, SOMA-77 NPZ, motion JSON and seam metrics",
+        "inputs": {
+            "from_id": MOTION,
+            "to_id": MOTION,
+            "engine": {
+                "type": "text",
+                "choices": ["motionbricks", "kimodo"],
+                "required_flag": True,
+            },
+            "end_frame": {"type": "int", "min": -1, "max": 1000000, "default": -1},
+            "start_frame": {"type": "int", "min": 0, "max": 1000000, "default": 0},
+            "placement": {
+                "type": "text",
+                "choices": ["align", "world"],
+                "default": "align",
+            },
+            "seconds": {"type": "float", "min": 0.0, "max": 6.0, "default": 0.0},
+            "prompt": {"type": "text", "max_chars": 1200, "default": ""},
+            "seed": SEED,
+        },
+        "constraints": {
+            "output_fps": 30,
+            "min_retained_frames_per_side": 4,
+            "max_total_retained_frames": 8820,
+            "by_engine": {
+                "motionbricks": {"omit": ["seconds", "prompt", "seed"]},
+                "kimodo": {"seconds_nonzero_range": [0.4, 6], "default_seconds": 1},
+            },
+        },
+        "rules": [
+            "Keep the first clip through end-frame (-1 means last) and the second from start-frame.",
+            "Cuts use zero-based source frames, inclusive. Keep at least four 30 Hz frames per side.",
+            "World preserves both placements. Align moves the second clip to the first in XZ and yaw.",
+            "MotionBricks selects duration. Kimodo accepts prompt, seed and 0.4 to 6 seconds (0 means 1).",
+        ],
     },
     "kimodo": {
         "model": "Kimodo",
@@ -34,8 +124,15 @@ TASKS = {
         "model": "GEM-X",
         "output": "motion NPZ, JSON and PT",
         "inputs": {
-            "source": {"type": "source", "extensions": [".mp4", ".mov", ".mkv", ".webm"]},
-            "camera": {"type": "text", "choices": ["static", "background"], "default": "static"},
+            "source": {
+                "type": "source",
+                "extensions": [".mp4", ".mov", ".mkv", ".webm"],
+            },
+            "camera": {
+                "type": "text",
+                "choices": ["static", "background"],
+                "default": "static",
+            },
             "postprocess": {"type": "bool", "default": True},
         },
     },
@@ -43,7 +140,10 @@ TASKS = {
         "model": "SkinTokens",
         "output": "rigged GLB",
         "inputs": {
-            "source": GLB,
+            "source": dict(GLB, job_types=GLB["job_types"] + ["rig"]),
+            "mode": {"type": "text", "choices": ["auto", "weights"], "default": "auto"},
+            "postprocess": {"type": "bool", "default": False},
+            "part": PART,
             "seed": SEED,
             "beams": {"type": "int", "min": 1, "max": 10, "default": 10},
         },
@@ -51,7 +151,7 @@ TASKS = {
     "views": {
         "model": "GeoSAM2 preparation",
         "output": "12 PNG views and a context ID",
-        "inputs": {"source": GLB},
+        "inputs": {"source": GLB, "part": PART},
     },
     "segment": {
         "model": "GeoSAM2",
@@ -60,6 +160,7 @@ TASKS = {
             "context_id": {"type": "job_id", "job_types": ["views"]},
             "view": {"type": "int", "min": 0, "max": 11, "default": 0},
             "parts": {"type": "json_file", "required_flag": True},
+            "split": {"type": "bool", "default": False},
         },
     },
 }
@@ -74,13 +175,21 @@ def catalog():
             flag = "default" in param or "required_flag" in param
             args[key] = {
                 **param,
-                "cli": "--" + key if flag else key,
+                "cli": "--" + key.replace("_", "-") if flag else key,
                 "positional": not flag,
                 "required": "default" not in param,
             }
             if param["type"] == "bool":
                 args[key]["negative_flag"] = "--no-" + key
         commands[name] = dict(spec, inputs=args, node="Comfy3D_" + name)
+        if name in ("kimodo", "transition"):
+            commands[name]["units"] = {
+                "motion.bvh": "cm",
+                "motion.npz": "m",
+                "motion-data.json": "m",
+                "up_axis": "Y",
+                "bvh_to_meters": 0.01,
+            }
     return {
         "scope": "client_catalog",
         "live_checked": False,
@@ -90,15 +199,16 @@ def catalog():
             "config": "resolved settings, alias redacted",
             "doctor": "passive gateway check",
             "recent": "local submission IDs",
-            "status": "status ID",
+            "status": "status ID [--wait SECONDS] returns latest status, including failed or still running",
             "fetch": "fetch ID [--timeout SECONDS] [--out DIR]",
+            "gallery": "gallery --root DIR [--listen-port PORT] starts a foreground local viewer. Run gallery --setup once.",
         },
         "tasks": commands,
         "submit_options": {
             "--submit-only": "return after acceptance",
             "--request-id": "32 lowercase hex characters",
             "--gpu-wait": "seconds to retry busy GPU, default 0",
-            "--timeout": "job wait in seconds, default 120 on submit or 3600 on fetch",
+            "--timeout": "job wait in seconds, default 600 on submit or 3600 on fetch",
             "--out": "local parent directory, default ./comfy-bridge-results",
         },
         "max_upload_bytes": MAX_FILE,
@@ -112,6 +222,8 @@ def add_inputs(parser, task):
         flag = "default" in spec or "required_flag" in spec
         if "default" in spec:
             kwargs["default"] = spec["default"]
+        if task == "transition" and name in ("seed", "seconds", "prompt"):
+            kwargs["default"] = None
         if spec.get("required_flag"):
             kwargs["required"] = True
         if "choices" in spec:
@@ -124,13 +236,22 @@ def add_inputs(parser, task):
             kwargs["help"] = f"{spec['min']} to {spec['max']}"
         if "extensions" in spec:
             kwargs["help"] = ", ".join(spec["extensions"]) + (
-                " or a completed trellis/segment ID" if "job_types" in spec else ""
+                " or a completed " + "/".join(spec["job_types"]) + " ID"
+                if "job_types" in spec
+                else ""
             )
-        parser.add_argument("--" + name if flag else name, **kwargs)
+        if "default" in spec:
+            summary = kwargs.get("help", "")
+            default = repr(spec["default"])
+            if task == "transition" and name in ("seed", "seconds", "prompt"):
+                default += " for Kimodo only"
+            kwargs["help"] = (summary + " (default " + default + ")").strip()
+        parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
+    parser.epilog = " ".join(TASKS[task].get("rules", []))
 
 
-def invalid(message):
-    raise BridgeError("INVALID_INPUT", message)
+def invalid(message, field=None):
+    raise BridgeError("INVALID_INPUT", message, field=field)
 
 
 def parts_file(name):
@@ -145,20 +266,30 @@ def parts_file(name):
         invalid("Use 1 to 32 named parts.")
     seen = {"unclassified"}
     for row in rows:
-        if not isinstance(row, dict) or set(row) - {"name", "positive_points", "negative_points"}:
+        if not isinstance(row, dict) or set(row) - {
+            "name",
+            "positive_points",
+            "negative_points",
+        }:
             invalid("Bad part properties.")
         name = row.get("name")
         if (
             not isinstance(name, str)
             or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9._-]{0,63}", name)
-            or name in seen
+            or name.lower() in seen
         ):
             invalid("Each part needs a unique ASCII name starting with a letter.")
-        seen.add(name)
+        seen.add(name.lower())
         for key in ("positive_points", "negative_points"):
             pts = row.get(key, [])
-            if not isinstance(pts, list) or len(pts) > 64 or (key == "positive_points" and not pts):
-                invalid("Use 1 to 64 positive points and up to 64 negative points per part.")
+            if (
+                not isinstance(pts, list)
+                or len(pts) > 64
+                or (key == "positive_points" and not pts)
+            ):
+                invalid(
+                    "Use 1 to 64 positive points and up to 64 negative points per part."
+                )
             for point in pts:
                 if (
                     not isinstance(point, list)
@@ -170,29 +301,76 @@ def parts_file(name):
 
 
 def validate(args):
-    params, upload, dependency = {}, None, None
+    params, uploads, dependencies = {}, {}, {}
     for key, spec in TASKS[args.cmd]["inputs"].items():
         value = getattr(args, key)
+        if args.cmd == "transition" and key in ("seed", "seconds", "prompt"):
+            if value is None:
+                value = spec["default"]
+            elif args.engine == "motionbricks":
+                raise BridgeError(
+                    "INVALID_INPUT",
+                    f"MotionBricks chooses the duration and ignores --{key}. Use Kimodo for --prompt, --seconds or --seed.",
+                    next_command="comfy-bridge transition --help",
+                    field=key,
+                )
         if "min" in spec and not spec["min"] <= value <= spec["max"]:
-            invalid(f"{key} must be from {spec['min']} to {spec['max']}.")
-        if "max_chars" in spec and (not value.strip() or len(value) > spec["max_chars"]):
-            invalid(f"{key} must contain 1 to {spec['max_chars']} characters.")
+            invalid(f"{key} must be from {spec['min']} to {spec['max']}.", key)
+        if (
+            "max_chars" in spec
+            and (value or "default" not in spec)
+            and (not value.strip() or len(value) > spec["max_chars"])
+        ):
+            invalid(f"{key} must contain 1 to {spec['max_chars']} characters.", key)
         if spec["type"] == "json_file":
             value = parts_file(value)
         if spec["type"] == "job_id":
-            dependency = (check_id(value), spec["job_types"])
+            dependencies[check_id(value)] = spec["job_types"]
         if spec["type"] == "source":
+            field = "file" if key == "source" else key
+            if value == "" and "default" in spec:
+                params[field] = ""
+                continue
             if "job_types" in spec and JOB_ID.fullmatch(value):
-                dependency = (value, spec["job_types"])
-                params["file"] = value
+                dependencies[value] = spec["job_types"]
+                params[field] = value
             else:
                 upload = Path(value)
-                if upload.suffix.lower() not in spec["extensions"] or not upload.is_file():
+                if (
+                    upload.suffix.lower() not in spec["extensions"]
+                    or not upload.is_file()
+                ):
                     invalid(
-                        "Select an existing input file of type " + ", ".join(spec["extensions"]) + "."
+                        "Select an existing input file of type "
+                        + ", ".join(spec["extensions"])
+                        + "."
                     )
                 if not 0 < upload.stat().st_size <= MAX_FILE:
                     invalid("The input must be nonempty and at most 511 MiB.")
+                uploads[field] = upload
             continue
         params[key] = value
-    return params, upload, dependency
+    if args.cmd == "multiview":
+        if len(uploads) < 2 or len(
+            {path.resolve() for path in uploads.values()}
+        ) != len(uploads):
+            invalid(
+                "Use distinct images for front and at least one of --left, --back or --right."
+            )
+        if args.engine == "pixal3d" and args.resolution != 1024:
+            invalid("Pixal3D multiview requires --resolution 1024.", "resolution")
+        if args.engine == "trellis" and args.fov != 20:
+            invalid("--fov is only supported by Pixal3D.", "fov")
+    if args.cmd == "transition" and 0 < params["seconds"] < 0.4:
+        invalid("Use 0.4 to 6 seconds for Kimodo or omit --seconds.", "seconds")
+    if args.cmd in ("rig", "views") and args.part:
+        if not dependencies or not re.fullmatch(
+            r"[a-zA-Z][a-zA-Z0-9._-]{0,63}", args.part
+        ):
+            invalid("--part requires a split segment ID and a valid part name.")
+        dependencies[args.source] = ["segment"]
+    if args.cmd == "rig" and dependencies and not args.part:
+        dependencies[args.source] = (
+            ["rig"] if args.mode == "weights" else GLB["job_types"]
+        )
+    return params, uploads, dependencies

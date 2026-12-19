@@ -7,6 +7,10 @@
 !/AGENTS.md
 !/config.example.toml
 !/comfy_bridge/*.py
+!/comfy_bridge/web/index.html
+!/comfy_bridge/web/style.css
+!/comfy_bridge/web/app.js
+!/comfy_bridge/web/scene.js
 !/tools/install.py
 !/tests/test_*.py
 !/workflows/3d/*.json

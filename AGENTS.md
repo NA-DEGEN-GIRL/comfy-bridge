@@ -5,11 +5,18 @@ Call `comfy-bridge` on PATH from the project that owns the input files. Both cli
 1. Inspect `comfy-bridge capabilities --json` for task names, positional inputs, flags, defaults and bounds. This catalog is local.
 2. Use `comfy-bridge doctor --json` to check the configured gateway. A sleeping backend is healthy. Do not start a tunnel yourself or change GPU settings.
 3. Prefer `--submit-only` for long work. Store `data.id` with the caller's task state. To correlate a request across a crash, generate a unique 32-character lowercase hexadecimal ID in advance and pass it with `--request-id`.
-4. Use `comfy-bridge status ID` to inspect `data.status`. A successful status query can report a failed job. Poll every few seconds at most. `comfy-bridge fetch ID --out DIR` waits and downloads. A second client can fetch by ID even without a local journal.
+4. Use `comfy-bridge status ID` to inspect `data.status`. A successful query can report a failed job. Prefer `status ID --wait 60` over repeatedly starting the CLI. `comfy-bridge fetch ID --out DIR` waits and downloads on the same connection. A second client can fetch by ID even without a local journal.
 5. Read `data.folder` and `data.files` after a successful fetch. Keep `receipt.json`. Pass the verified local GLB or BVH to the caller's Blender workflow. Review geometry, rigging, coordinate conventions and animation before treating an asset as final.
 6. If a submission response is lost, check `comfy-bridge recent` on the submitting client and query the ID. Never automatically submit a second job after an uncertain response. On a wait timeout or download error, recover with the same ID. See [recovery](docs/protocol.md).
 
 Uploads use paths on the calling machine. Results are saved on the machine that runs fetch. Use absolute paths when working directories may change. Store run state privately outside the checkout. Do not forward private config or SSH diagnostics to another model.
+
+## Choosing a task
+
+- Use `trellis` for a single image. Use `multiview` for matching square images of one subject. Pick the engine explicitly and check the view and camera conventions in `capabilities`.
+- Use `kimodo` for a description and `gemx` for a video. Use `transition` on two completed motion IDs. Omit all generation controls for MotionBricks. Choose Kimodo for an explicit duration or prompt. Read `transition-report.json` and respect the BVH-to-metre conversion of 0.01.
+- Use `rig` for a draft or `rig --mode weights` to preserve an existing skeleton. Use `views`, then `segment --split`, to export named face sets. Use `--part NAME` with that segmentation ID to process one subset.
+- Keep selection, semantic review and Blender edits in the caller. Use the optional local `gallery` command when a human wants to compare fetched results. It stays in the foreground and has no GPU job controls.
 
 ## Maintaining the client
 

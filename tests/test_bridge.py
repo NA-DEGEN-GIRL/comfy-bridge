@@ -59,7 +59,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def record(self):
         path = urlsplit(self.path).path.removeprefix("/api/")
-        self.server.calls.append((self.command, path, self.headers.get("X-Comfy3D-Wake")))
+        self.server.calls.append(
+            (self.command, path, self.headers.get("X-Comfy3D-Wake"))
+        )
         return path
 
     def do_GET(self):
@@ -163,29 +165,45 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(data["live_checked"])
         self.assertEqual(self.server.calls, [])
         for task, spec in TASKS.items():
-            graph = json.loads((ROOT / "workflows" / "3d" / (task + ".json")).read_text())["1"]
+            graph = json.loads(
+                (ROOT / "workflows" / "3d" / (task + ".json")).read_text()
+            )["1"]
             self.assertEqual(graph["class_type"], "Comfy3D_" + task)
             expected = {"file" if key == "source" else key for key in spec["inputs"]}
             self.assertEqual(set(graph["inputs"]), expected | {"request_id"})
             for key, item in spec["inputs"].items():
-                if "default" in item:
+                if (
+                    "default" in item
+                    and task == "multiview"
+                    and key in ("left", "back", "right")
+                ):
+                    self.assertEqual(graph["inputs"][key], key + ".png")
+                elif "default" in item:
                     self.assertEqual(graph["inputs"][key], item["default"])
 
     def test_config_precedence_with_flags_after_command(self):
         config = self.root / "example.toml"
-        config.write_text('[connection]\ntransport="ssh"\nhost="test-alias"\nport=1000\n')
+        config.write_text(
+            '[connection]\ntransport="ssh"\nhost="test-alias"\nport=1000\n'
+        )
         os.environ["COMFY_BRIDGE_CONFIG"] = str(config)
         os.environ["COMFY_BRIDGE_PORT"] = "2000"
         info = self.invoke("config")["data"]
         self.assertEqual(info["port"], 2000)
         self.assertEqual(info["sources"]["host"], "config")
         self.assertNotIn("test-alias", json.dumps(info))
-        self.assertEqual(self.invoke("doctor", *self.direct)["data"]["transport"], "direct")
+        self.assertEqual(
+            self.invoke("doctor", *self.direct)["data"]["transport"], "direct"
+        )
 
     def test_invalid_settings_never_dial(self):
-        self.assertEqual(self.invoke("doctor", expected=2)["error"]["code"], "CONFIG_MISSING")
+        self.assertEqual(
+            self.invoke("doctor", expected=2)["error"]["code"], "CONFIG_MISSING"
+        )
         with self.assertRaises(BridgeError):
-            settings(parser().parse_args(["doctor", "--transport", "ssh", "--host=-bad"]))
+            settings(
+                parser().parse_args(["doctor", "--transport", "ssh", "--host=-bad"])
+            )
         self.invoke("doctor", "--config", "relative.toml", expected=2)
         self.invoke("doctor", "--host", "test-alias", *self.direct, expected=2)
         self.assertFalse(self.server.calls)
@@ -219,16 +237,28 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(all(header is None for _, _, header in self.server.calls))
         self.assertEqual(sum(path == "view" for _, path, _ in self.server.calls), 1)
         self.assertEqual((self.root / RID / "test.bin").read_bytes(), CONTENT)
-        self.assertEqual(json.loads((self.root / RID / "receipt.json").read_bytes()), self.server.job)
+        self.assertEqual(
+            json.loads((self.root / RID / "receipt.json").read_bytes()), self.server.job
+        )
 
     def test_job_id_and_no_duplicate_submission(self):
-        args = ["kimodo", "walk", "--seconds", "2", "--request-id", RID, "--submit-only"]
+        args = [
+            "kimodo",
+            "walk",
+            "--seconds",
+            "2",
+            "--request-id",
+            RID,
+            "--submit-only",
+        ]
         result = self.call(*args)
         self.assertEqual(result["data"]["id"], RID)
         self.assertEqual(self.server.prompt["1"]["inputs"]["request_id"], RID)
         self.assertEqual(self.invoke("recent")["data"]["attempts"][0]["id"], RID)
         self.assertEqual(self.call(*args, expected=4)["error"]["code"], "JOB_EXISTS")
-        self.assertEqual([path for _, path, wake in self.server.calls if wake], ["system_stats"])
+        self.assertEqual(
+            [path for _, path, wake in self.server.calls if wake], ["system_stats"]
+        )
         self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
 
     def test_explicit_same_id_after_verified_missing(self):
@@ -270,7 +300,9 @@ class BridgeTests(unittest.TestCase):
 
         with (
             patch.object(self.client, "lookup", side_effect=[unavailable(), receipt()]),
-            patch.object(self.client, "reconnect", wraps=self.client.reconnect) as restore,
+            patch.object(
+                self.client, "reconnect", wraps=self.client.reconnect
+            ) as restore,
             patch("comfy_bridge.jobs.time.sleep"),
         ):
             self.assertEqual(wait(self.client, RID, 30), receipt())
@@ -282,7 +314,9 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(BridgeError):
                 wait(self.client, RID, 30)
             self.assertEqual(lookup.call_count, 4)
-        self.assertTrue(all(call == ("GET", "comfy3d/health", None) for call in self.server.calls))
+        self.assertTrue(
+            all(call == ("GET", "comfy3d/health", None) for call in self.server.calls)
+        )
 
     def test_health_schema_and_finite_json(self):
         for idle in [None, 0, 1.5]:
@@ -290,10 +324,14 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(self.call("doctor")["data"]["idle_seconds"], idle)
         for idle in [False, -1, float("nan"), float("inf")]:
             self.server.health = dict(HEALTH, idle_seconds=idle)
-            self.assertEqual(self.call("doctor", expected=3)["error"]["code"], "GATEWAY_MISMATCH")
+            self.assertEqual(
+                self.call("doctor", expected=3)["error"]["code"], "GATEWAY_MISMATCH"
+            )
         self.server.health = HEALTH
         self.server.job = dict(receipt(), progress=float("nan"))
-        self.assertEqual(self.call("status", RID, expected=3)["error"]["code"], "PROTOCOL_ERROR")
+        self.assertEqual(
+            self.call("status", RID, expected=3)["error"]["code"], "PROTOCOL_ERROR"
+        )
 
     def test_unusual_input_round_trip(self):
         prompt = '한 걸음 & "pause" | 100% %PATH%\\path\nThen turn.'
@@ -315,13 +353,173 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(result["error"]["retryable"])
         self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
 
+    def test_multiview_uploads(self):
+        a, b = self.root / "front.png", self.root / "side.webp"
+        a.write_bytes(b"one")
+        b.write_bytes(b"two")
+        self.call(
+            "multiview",
+            str(a),
+            "--left",
+            str(b),
+            "--engine",
+            "pixal3d",
+            "--submit-only",
+        )
+        p = self.server.prompt["1"]["inputs"]
+        self.assertEqual(
+            (p["engine"], p["resolution"], p["back"]), ("pixal3d", 1024, "")
+        )
+        self.assertRegex(p["front"], r"^[a-f0-9]{32}\.png$")
+        self.assertRegex(p["left"], r"^[a-f0-9]{32}\.webp$")
+        self.assertEqual(
+            sum(path == "upload/image" for _, path, _ in self.server.calls), 2
+        )
+
+    def test_invalid_cross_options_are_offline(self):
+        a, b = self.root / "a.png", self.root / "b.png"
+        a.write_bytes(b"a")
+        b.write_bytes(b"b")
+        for argv in [
+            ["multiview", str(a), "--engine", "trellis"],
+            ["multiview", str(a), "--left", str(a), "--engine", "trellis"],
+            [
+                "multiview",
+                str(a),
+                "--back",
+                str(b),
+                "--engine",
+                "pixal3d",
+                "--resolution",
+                "512",
+            ],
+            [
+                "multiview",
+                str(a),
+                "--back",
+                str(b),
+                "--engine",
+                "trellis",
+                "--fov",
+                "30",
+            ],
+            ["transition", RID, RID],
+            ["transition", RID, RID, "--engine", "motionbricks", "--seconds", "1"],
+            ["transition", RID, RID, "--engine", "motionbricks", "--seed", "42"],
+            ["transition", RID, RID, "--engine", "motionbricks", "--prompt", "walk"],
+            ["transition", RID, RID, "--engine", "kimodo", "--seconds", "0.1"],
+            ["transition", RID, RID, "--engine", "kimodo", "--end-frame", "-2"],
+            ["views", RID, "--part", "../body"],
+        ]:
+            with self.subTest(argv=argv):
+                self.call(*argv, expected=2)
+        self.assertEqual(self.server.calls, [])
+
+    def test_transition_checks_both_dependencies_before_wake(self):
+        self.server.job = receipt()
+        self.call(
+            "transition",
+            RID,
+            "b" * 32,
+            "--engine",
+            "kimodo",
+            "--submit-only",
+            expected=4,
+        )
+        self.assertFalse(
+            any(p == "system_stats" or m == "POST" for m, p, _ in self.server.calls)
+        )
+
+    def test_transition_reuses_single_source_and_maps_frames(self):
+        self.server.job = receipt()
+        self.call(
+            "transition",
+            RID,
+            RID,
+            "--engine",
+            "kimodo",
+            "--end-frame",
+            "20",
+            "--start-frame",
+            "40",
+            "--placement",
+            "world",
+            "--seconds",
+            "0.6",
+            "--submit-only",
+        )
+        p = self.server.prompt["1"]["inputs"]
+        self.assertEqual(
+            (p["from_id"], p["to_id"], p["end_frame"], p["start_frame"]),
+            (RID, RID, 20, 40),
+        )
+        self.assertEqual(
+            sum(p == "comfy3d/jobs/" + RID for _, p, _ in self.server.calls), 1
+        )
+
+    def test_cut_outside_clip_never_wakes(self):
+        self.server.job = dict(receipt(), info={"frames": 21, "fps": 30})
+        self.call(
+            "transition",
+            RID,
+            RID,
+            "--engine",
+            "kimodo",
+            "--end-frame",
+            "21",
+            expected=2,
+        )
+        self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
+
+    def test_status_wait_returns_latest_without_fetch_or_wake(self):
+        self.server.job = dict(receipt(), status="queued")
+        self.call("status", RID, "--wait", "0")
+        self.server.job = dict(receipt(), status="failed")
+        value = self.call("status", RID, "--wait", "10")
+        self.assertEqual(value["data"]["status"], "failed")
+        self.assertFalse(
+            any(p in ("system_stats", "view") for _, p, _ in self.server.calls)
+        )
+
+    def test_transition_checks_resampled_length_before_wake(self):
+        for count, fps, extra in [
+            (60, 60, ["--end-frame", "4"]),
+            (60, 30, ["--start-frame", "57"]),
+            (4500, 30, []),
+        ]:
+            self.server.job = dict(receipt(), info={"frames": count, "fps": fps})
+            self.call("transition", RID, RID, "--engine", "kimodo", *extra, expected=2)
+        self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
+
+    def test_split_part_and_weights_routing(self):
+        self.server.job = dict(
+            receipt(),
+            task="segment",
+            info={"parts": {"head": {"filename": "part-001.glb"}}},
+        )
+        self.call("views", RID, "--part", "head", "--submit-only")
+        self.assertEqual(self.server.prompt["1"]["inputs"]["part"], "head")
+        self.server.job = dict(receipt(), task="rig")
+        self.call("rig", RID, "--mode", "weights", "--postprocess", "--submit-only")
+        opts = self.server.prompt["1"]["inputs"]
+        self.assertTrue(opts["postprocess"])
+        self.assertEqual(opts["mode"], "weights")
+
+    def test_bad_part_and_dependency(self):
+        self.server.job = dict(receipt(), task="segment", info={"parts": {}})
+        self.call("rig", RID, "--part", "head", "--submit-only", expected=2)
+        self.call("rig", RID, "--mode", "weights", "--submit-only", expected=2)
+        self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
+
     def test_upload_uses_generated_name(self):
         path = self.root / "personal input.png"
         path.write_bytes(CONTENT)
         self.call("trellis", str(path), "--submit-only")
         self.assertNotIn(b"personal", self.server.upload)
         self.assertIn(CONTENT, self.server.upload)
-        self.assertRegex(self.server.prompt["1"]["inputs"]["file"], r"^[a-f0-9]{32}\.png$")
+        self.assertRegex(
+            self.server.prompt["1"]["inputs"]["file"], r"^[a-f0-9]{32}\.png$"
+        )
 
     def test_job_state_failures(self):
         for state, code in (("queued", "WAIT_TIMEOUT"), ("failed", "JOB_FAILED")):
@@ -330,7 +528,9 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(result["error"]["code"], code)
             self.assertEqual(result["data"]["id"], RID)
         self.server.job = {"id": "b" * 32, "status": "completed"}
-        self.assertEqual(self.call("status", RID, expected=3)["error"]["code"], "PROTOCOL_ERROR")
+        self.assertEqual(
+            self.call("status", RID, expected=3)["error"]["code"], "PROTOCOL_ERROR"
+        )
 
     def test_integrity_and_collision(self):
         self.server.job = receipt()
@@ -341,13 +541,24 @@ class BridgeTests(unittest.TestCase):
         target = self.root / RID / "test.bin"
         target.write_bytes(b"local")
         self.assertEqual(
-            self.call("fetch", RID, "--out", str(self.root), expected=5)["error"]["code"],
+            self.call("fetch", RID, "--out", str(self.root), expected=5)["error"][
+                "code"
+            ],
             "OUTPUT_CONFLICT",
         )
         self.assertEqual(target.read_bytes(), b"local")
 
     def test_unsafe_manifest(self):
-        for name in ["../a", "x/y", r"x\y", "receipt.JSON", "x.", "NUL.txt", "LPT1", "a:b"]:
+        for name in [
+            "../a",
+            "x/y",
+            r"x\y",
+            "receipt.JSON",
+            "x.",
+            "NUL.txt",
+            "LPT1",
+            "a:b",
+        ]:
             r = receipt()
             r["files"][0]["filename"] = name
             with self.assertRaises(BridgeError):
@@ -382,7 +593,9 @@ class BridgeTests(unittest.TestCase):
             p.poll.return_value = None
             p.wait.side_effect = [subprocess.TimeoutExpired("ssh", 4), 0]
             with self.assertRaises(RuntimeError), tunnel(cfg) as port:
-                self.assertIn(f"127.0.0.1:{port}:127.0.0.1:9876", popen.call_args.args[0])
+                self.assertIn(
+                    f"127.0.0.1:{port}:127.0.0.1:9876", popen.call_args.args[0]
+                )
                 raise RuntimeError
             p.terminate.assert_called_once()
             p.kill.assert_called_once()
@@ -390,9 +603,114 @@ class BridgeTests(unittest.TestCase):
 
     def test_unavailable_tunnel_has_no_fallback(self):
         with patch("comfy_bridge.transport.subprocess.Popen", side_effect=OSError):
-            value = self.invoke("doctor", "--transport", "ssh", "--host", "test-alias", expected=3)
+            value = self.invoke(
+                "doctor", "--transport", "ssh", "--host", "test-alias", expected=3
+            )
         self.assertEqual(value["error"]["code"], "TUNNEL_FAILED")
         self.assertFalse(self.server.calls)
+
+
+class GalleryTests(unittest.TestCase):
+    def setUp(self):
+        from comfy_bridge.gallery import serve
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.job = self.root / RID
+        self.job.mkdir()
+        self.data = self.job / "test.bin"
+        self.data.write_bytes(CONTENT)
+        self.record = self.job / "receipt.json"
+        self.record.write_text(json.dumps(receipt()), encoding="utf-8")
+        self.path = "/asset/" + RID + "/test.bin"
+        self.server = serve(self.root, 0, assets={"/": b"viewer"})
+        thread = threading.Thread(
+            target=self.server.serve_forever, args=(0.02,), daemon=True
+        )
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+
+    def get(self, path, headers=None, method="GET"):
+        from http.client import HTTPConnection
+
+        client = HTTPConnection(*self.server.server_address, timeout=5)
+        try:
+            client.request(method, path, headers=headers or {})
+            response = client.getresponse()
+            return response.status, response.headers, response.read()
+        finally:
+            client.close()
+
+    def test_offline_gallery_only_serves_manifest_files(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        (self.job / "local.txt").write_text("local notes")
+        status, _, data = self.get("/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["items"][0]["id"], RID)
+        status, headers, data = self.get(self.path)
+        self.assertEqual((status, data), (200, CONTENT))
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertIn("attachment", headers["Content-Disposition"])
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        for path in (
+            self.path.replace("test.bin", "local.txt"),
+            "/../local.txt",
+            "/%2e%2e/local.txt",
+            "/.gallery/notes",
+        ):
+            self.assertEqual(self.get(path)[0], 404)
+        self.assertNotEqual(self.get("/api/jobs", method="POST")[0], 200)
+
+    def test_integrity_checked_on_each_read(self):
+        self.assertEqual(self.get(self.path)[0], 200)
+        self.data.write_bytes(b"x" * len(CONTENT))
+        self.assertEqual(self.get(self.path)[0], 409)
+        self.data.unlink()
+        value = json.loads(self.get("/api/jobs")[2])
+        self.assertEqual(value, {"items": [], "skipped": 1})
+        self.assertEqual(self.get(self.path)[0], 404)
+
+    def test_refuse_cross_origin_and_foreign_host(self):
+        for header in (
+            {"Host": "example.org"},
+            {"Origin": "https://example.org"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ):
+            self.assertEqual(self.get("/api/jobs", header)[0], 403)
+        navigation = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"}
+        self.assertEqual(self.get("/", navigation)[0], 200)
+        self.assertEqual(self.get(self.path, navigation)[0], 403)
+
+    def test_bad_receipts_do_not_break_catalog(self):
+        for i, bad in enumerate(
+            ("not JSON", "[]", '{"a":NaN}', json.dumps({**receipt(), "info": []}))
+        ):
+            folder = self.root / str(i)
+            folder.mkdir()
+            (folder / "receipt.json").write_text(bad)
+        value = json.loads(self.get("/api/jobs")[2])
+        self.assertEqual(len(value["items"]), 1)
+        self.assertEqual(value["skipped"], 4)
+
+    def test_refuse_linked_files_and_aliases(self):
+        real = self.job / "unlisted.bin"
+        self.data.rename(real)
+        try:
+            self.data.symlink_to(real)
+        except OSError:
+            self.skipTest("Symlink privilege unavailable")
+        self.assertEqual(self.get(self.path)[0], 404)
+        self.assertEqual(json.loads(self.get("/api/jobs")[2])["items"], [])
+
+    def test_reject_unverified_viewer_dependency(self):
+        from comfy_bridge.gallery import install_assets
+
+        with self.assertRaises(BridgeError) as error:
+            install_assets(self.data)
+        self.assertEqual(error.exception.code, "VIEWER_INTEGRITY")
 
 
 if __name__ == "__main__":

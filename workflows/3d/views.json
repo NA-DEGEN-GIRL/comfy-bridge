@@ -3,6 +3,7 @@
     "class_type": "Comfy3D_views",
     "inputs": {
       "file": "",
+      "part": "",
       "request_id": ""
     }
   }

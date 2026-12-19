@@ -26,9 +26,19 @@ def build():
     # git archive fixes the input to one revision and excludes ignored or untracked files.
     source = git("archive", "--format=zip", commit, "comfy_bridge")
     output = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(source)) as tree, zipfile.ZipFile(output, "w") as app:
+    with (
+        zipfile.ZipFile(io.BytesIO(source)) as tree,
+        zipfile.ZipFile(output, "w") as app,
+    ):
         app.comment = ARCHIVE
-        files = {k: tree.read(k) for k in tree.namelist() if k.endswith(".py") and k.count("/") == 1}
+        files = {
+            k: tree.read(k)
+            for k in tree.namelist()
+            if k.endswith(".py") and k.count("/") == 1
+        }
+        for asset in ("index.html", "app.js", "scene.js", "style.css"):
+            key = "comfy_bridge/web/" + asset
+            files[key] = tree.read(key)
         files["__main__.py"] = (
             b"from comfy_bridge.__main__ import entrypoint\nraise SystemExit(entrypoint())\n"
         )
@@ -99,7 +109,9 @@ def install(prefix):
             raise SystemExit("Refusing to replace an unmanaged launcher.")
         launcher = windows_launcher(payload)
     else:
-        if exe.is_symlink() or (exe.exists() and MARK.encode() not in exe.read_bytes()[:200]):
+        if exe.is_symlink() or (
+            exe.exists() and MARK.encode() not in exe.read_bytes()[:200]
+        ):
             raise SystemExit("Refusing to replace an unmanaged launcher.")
         launcher = (
             f"#!/bin/sh\n# {MARK}\n"

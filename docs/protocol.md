@@ -19,7 +19,11 @@ On failure, `error` contains `code`, `message`, `retryable` and `next_command`. 
 | 5 | Local I/O, unsafe path, conflict or integrity error | Keep existing files and retry fetch into a suitable location |
 | 130 | Interrupted client | Consult the recorded job ID and status |
 
-`retryable` applies to the current operation. After a task is accepted, a wait or download failure sets `data.submitted` to true, keeps the ID and disables replay of the task. Use `fetch` with that ID. `--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 120 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
+`retryable` applies to the current operation. After a task is accepted, a wait or download failure sets `data.submitted` to true, keeps the ID and disables replay of the task. Use `fetch` with that ID. `--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 600 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
+
+For a passive poll on one connection, call `status ID --wait SECONDS`. This returns the latest known state, including `queued`, `running` or `failed`, without downloading anything. The default is one immediate lookup. After a timeout, use the same ID. To wait for files, a single `fetch ID` also holds its connection across polls.
+
+Some validation errors include `error.field`. Check `error.next_command` and the offline catalog's `constraints` for engine-specific options. A suggested command is guidance, not an instruction to retry a submission.
 
 ## Gateway contract
 
@@ -32,6 +36,15 @@ An idle gateway can answer `GET /api/comfy3d/health` with the following JSON. Th
 ```
 
 Health, job lookup and artifact reads must work without starting the worker. The client signals explicit preparation with `X-Comfy3D-Wake: 1` on `GET /api/system_stats`. Use the client-generated `request_id` as the durable job ID and return a separate `prompt_id` from `POST /api/prompt`. Store a completed job with `id`, `task`, `status` and a `files` array. Each file requires a plain `filename`, `type` equal to `output`, `subfolder` equal to `comfy3d/ID`, its byte count in `bytes` and its SHA-256 in `sha256`. See [receipt validation](../comfy_bridge/artifacts.py) for the full checks.
+
+## Additional result metadata
+
+The eight API graphs use the task names and inputs in the local catalog. Optional images are uploaded separately. The reservation and job ID are shared by all inputs in one graph. Uploaded file names are local to the gateway. The receipt can include source digests and view names, operator-supplied prompts, options, parent job IDs and timing data. Keep these files private.
+
+- Multiview calls use the named view inputs. A matching worker returns a GLB, preview images and a mesh report. Edge counts are per mesh node after exact position welding. Inspect textures as well as topology and silhouette.
+- For `segment --split`, map each name to `info.parts[name].filename` and its face count. Pass that name and the segmentation job ID to a later `views` or `rig` command. A name is never interpreted as a path. Weights-only rigging needs a compatible skinned mesh or a previous rig result.
+- Motion tasks keep `info.frames` and `info.fps`. Use native frame indices when cutting either source. The transition report records the two inclusive boundary indices and the generated interior at 30 Hz. It also provides source digests, the applied transform, velocity changes at both seams and a rotation interpolation baseline. These metrics help review a take. They cannot establish foot contact or physical plausibility.
+- The result gallery is a separate foreground CLI mode. `gallery --setup` or `gallery --archive PATH` verifies and installs the renderer. `gallery --root DIR` returns one JSON object with `data.url` and then serves the local directory until interrupted. Gallery access never wakes a worker. The optional `.gallery/ID.json` can specify a title, caption, numeric order, comparison ID in `compare`, and an initial camera azimuth in radians in `angle`. A cover can be supplied as `.gallery/ID.webp`. These display hints are separate from the verified receipt.
 
 ## Submission lifecycle
 

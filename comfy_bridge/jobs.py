@@ -38,7 +38,9 @@ def record(rid, task):
     path = folder / (check_id(rid) + ".json")
     try:
         with path.open("x", encoding="utf-8") as stream:
-            json.dump(dict(id=rid, task=task, attempted_at=int(time.time())), stream)
+            json.dump(
+                {"id": rid, "task": task, "attempted_at": int(time.time())}, stream
+            )
             stream.flush()
             os.fsync(stream.fileno())
     except FileExistsError:
@@ -49,18 +51,28 @@ def record(rid, task):
 
 def recent(limit):
     folder = journal()
-    paths = [p for p in folder.glob("*.json") if JOB_ID.fullmatch(p.stem) and not p.is_symlink()]
+    paths = [
+        p
+        for p in folder.glob("*.json")
+        if JOB_ID.fullmatch(p.stem) and not p.is_symlink()
+    ]
     rows = []
     for p in sorted(paths, key=lambda f: f.stat().st_mtime_ns, reverse=True)[:limit]:
         try:
             value = json.loads(p.read_text(encoding="utf-8"))
             task = value.get("task")
             if task in TASKS and p.stem == value.get("id"):
-                rows.append(dict(id=p.stem, task=task, attempted_at=int(value["attempted_at"])))
+                rows.append(
+                    {
+                        "id": p.stem,
+                        "task": task,
+                        "attempted_at": int(value["attempted_at"]),
+                    }
+                )
                 continue
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             pass
-        rows.append(dict(id=p.stem, task=None, attempted_at=None))
+        rows.append({"id": p.stem, "task": None, "attempted_at": None})
     return {"attempts": rows}
 
 
@@ -78,7 +90,7 @@ def lookup(client, rid):
         raise
 
 
-def wait(client, rid, timeout):
+def wait(client, rid, timeout, *, status_only=False):
     deadline = time.monotonic() + timeout
     retries, reconnect = 0, False
     while True:
@@ -90,7 +102,8 @@ def wait(client, rid, timeout):
         except BridgeError as exc:
             delay = 2**retries
             if (
-                exc.code not in {"CONNECTION_FAILED", "SERVICE_UNAVAILABLE", "TUNNEL_FAILED"}
+                exc.code
+                not in {"CONNECTION_FAILED", "SERVICE_UNAVAILABLE", "TUNNEL_FAILED"}
                 or retries >= 3
                 or time.monotonic() + delay >= deadline
             ):
@@ -100,6 +113,10 @@ def wait(client, rid, timeout):
             time.sleep(delay)
             continue
         if result["status"] == "completed":
+            return result
+        if status_only and (
+            result["status"] == "failed" or time.monotonic() >= deadline
+        ):
             return result
         if result["status"] == "failed":
             raise BridgeError(
@@ -111,6 +128,8 @@ def wait(client, rid, timeout):
             )
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            if status_only:
+                return result
             raise BridgeError(
                 "WAIT_TIMEOUT",
                 "Wait budget expired. The job may still be running.",
@@ -133,7 +152,7 @@ def preflight(args):
 
 
 def submit(client, args, inputs, rid):
-    params, upload, dependency = inputs
+    params, uploads, dependencies = inputs
     if args.request_id:
         try:
             client.lookup(rid)
@@ -151,8 +170,8 @@ def submit(client, args, inputs, rid):
         prior = journal() / (rid + ".json")
         if prior.exists():
             validate_attempt(prior, rid, args.cmd)
-    if dependency:
-        previous, tasks = dependency
+    transition_frames = 0
+    for previous, tasks in dependencies.items():
         result = lookup(client, previous)
         if result["status"] != "completed" or result.get("task") not in tasks:
             raise BridgeError(
@@ -161,9 +180,46 @@ def submit(client, args, inputs, rid):
                 job_id=previous,
                 next_command="comfy-bridge status " + previous,
             )
+        if params.get("part") and params["part"] not in result.get("info", {}).get(
+            "parts", {}
+        ):
+            raise BridgeError(
+                "INVALID_DEPENDENCY",
+                "Use a part listed by a completed segment --split job.",
+            )
+        if args.cmd == "transition":
+            info = result.get("info", {})
+            count = info.get("frames")
+            if type(count) is int and (
+                (args.from_id == previous and args.end_frame >= count)
+                or (args.to_id == previous and args.start_frame >= count)
+            ):
+                raise BridgeError(
+                    "INVALID_INPUT", "Cut frame is outside the source clip."
+                )
+            fps = info.get("fps")
+            if type(count) is int and type(fps) in (int, float) and 1 <= fps <= 240:
+                spans = []
+                if args.from_id == previous:
+                    spans.append(count - 1 if args.end_frame < 0 else args.end_frame)
+                if args.to_id == previous:
+                    spans.append(count - 1 - args.start_frame)
+                for span in spans:
+                    retained = round(span * 30 / fps) + 1
+                    if retained < 4:
+                        raise BridgeError(
+                            "INVALID_INPUT",
+                            "Keep at least four frames per side after conversion to 30 Hz.",
+                        )
+                    transition_frames += retained
+                if transition_frames + 180 > 9000:
+                    raise BridgeError(
+                        "INVALID_INPUT",
+                        "Retain at most 8820 source frames in total at 30 Hz.",
+                    )
     client.prepare(args.cmd, args.gpu_wait)
-    if upload:
-        params["file"] = client.upload(upload)
+    for field, upload in uploads.items():
+        params[field] = client.upload(upload)
     record(rid, args.cmd)
     # No automatic retry from here. A lost HTTP response is not a rejection.
     try:
@@ -194,18 +250,18 @@ def execute(client, args, inputs):
     if args.cmd == "doctor":
         return dict(health, transport=args.transport_name, live_nodes_checked=False)
     if args.cmd == "status":
-        return lookup(client, args.id)
+        return wait(client, args.id, args.wait, status_only=True)
     if args.cmd in TASKS:
         rid = args.request_id or uuid.uuid4().hex
         pid = submit(client, args, inputs, rid)
         if args.submit_only:
-            return dict(
-                id=rid,
-                task=args.cmd,
-                prompt_id=pid,
-                status="submitted",
-                next_command="comfy-bridge status " + rid,
-            )
+            return {
+                "id": rid,
+                "task": args.cmd,
+                "prompt_id": pid,
+                "status": "submitted",
+                "next_command": "comfy-bridge status " + rid,
+            }
     else:
         rid = args.id
     try:
@@ -218,7 +274,14 @@ def execute(client, args, inputs):
             exc.retry = False
             exc.submitted = True
         raise
-    except (OSError, KeyboardInterrupt, ValueError, TypeError, KeyError, RecursionError) as exc:
+    except (
+        OSError,
+        KeyboardInterrupt,
+        ValueError,
+        TypeError,
+        KeyError,
+        RecursionError,
+    ) as exc:
         if isinstance(exc, KeyboardInterrupt):
             error = BridgeError(
                 "INTERRUPTED",

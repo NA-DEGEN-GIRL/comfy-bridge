@@ -3,6 +3,9 @@
     "class_type": "Comfy3D_rig",
     "inputs": {
       "file": "",
+      "mode": "auto",
+      "postprocess": false,
+      "part": "",
       "seed": 42,
       "beams": 10,
       "request_id": ""

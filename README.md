@@ -15,7 +15,7 @@ python -m comfy_bridge capabilities --json
 python -m unittest discover -s tests -v
 ```
 
-The first command prints the six local task schemas. The tests exercise submission, recovery and file verification on synthetic data. These commands need no SSH configuration, model files or running ComfyUI instance.
+The first command prints the eight local task schemas. The tests exercise submission, recovery, file verification and gallery access on synthetic data. These commands need no SSH configuration, model files or running ComfyUI instance.
 
 ## Install from a Git checkout
 
@@ -52,6 +52,7 @@ comfy-bridge capabilities --json
 comfy-bridge doctor
 comfy-bridge trellis input.png --submit-only
 comfy-bridge status JOB_ID
+comfy-bridge status JOB_ID --wait 60
 comfy-bridge fetch JOB_ID --out ./assets
 comfy-bridge kimodo "A person walks forward at a relaxed pace." --seconds 2 --out ./assets
 comfy-bridge gemx walk.mp4 --camera static --postprocess --submit-only
@@ -60,13 +61,15 @@ comfy-bridge views mesh.glb --submit-only
 comfy-bridge segment VIEWS_ID --view 0 --parts points.json --submit-only
 ```
 
-Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed TRELLIS.2 or segment IDs can replace GLB paths for `rig` and `views`. The same ID works on both clients connected to the same gateway. Windows uses a no-replace rename for downloads. On Linux use a filesystem with hard-link support, such as ext4.
+Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed trellis, multiview or segment IDs can replace GLB paths for `rig` and `views`. The same ID works on both clients connected to the same gateway. Windows uses a no-replace rename for downloads. On Linux use a filesystem with hard-link support, such as ext4.
 
 | Command | Model or step | Result |
 | --- | --- | --- |
 | `trellis` | TRELLIS.2 from PNG, JPEG or WebP | Textured GLB |
+| `multiview` | TRELLIS.2 or Pixal3D from two to four views | Textured GLB, metrics, inputs |
 | `kimodo` | Kimodo from a motion description | BVH, NPZ and JSON |
 | `gemx` | GEM-X from a single-person video | NPZ, JSON and PT |
+| `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
 | `rig` | SkinTokens from a mesh | Skinned GLB |
 | `views` | GeoSAM2 preparation | Twelve 1024 × 1024 views |
 | `segment` | GeoSAM2 with a views ID and point prompts | Segmented GLB and masks |
@@ -79,7 +82,48 @@ Pick points on the selected view. Supply 1–32 named parts in a UTF-8 JSON arra
 
 The command catalog is offline. Only task submission wakes a sleeping backend. The gateway owns GPU selection, locking and idle shutdown. Change hardware using the existing server administration tools when idle. The bridge never chooses another GPU on a busy response.
 
-Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the six worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
+Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the eight worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
+
+## Compare results locally
+
+The optional gallery is a read-only Korean-language web viewer. It opens one folder of fetched results on the computer running the command. It never connects to the gateway or asks for a GPU.
+
+```sh
+comfy-bridge gallery --setup
+comfy-bridge fetch JOB_ID --out ./assets
+comfy-bridge gallery --root ./assets
+```
+
+Open the loopback URL in the JSON response. Use `--listen-port 0` to request a free port. The server stays in the foreground until Ctrl+C. The one-time setup fetches Three.js 0.180.0 from npm and verifies its pinned SHA-512. You can use `gallery --archive PATH_TO_TGZ` for an offline installation. The renderer, scripts, and model files stay local during viewing.
+
+- Use the task filters to find a run. Select two models to rotate and zoom them together. Compare motion at the same elapsed time, or jump to the first clip, the generated middle and the last clip. Playback uses SOMA joint data from the job.
+- A run shows input thumbnails when supplied, its model, time, counts, example command, and original downloads. Example paths are placeholders. The receipt records the actual options. Refresh after fetching additional jobs into the same folder.
+- Each immediate child directory needs a completed `receipt.json` and all files listed in it. Incomplete jobs are skipped. Only listed artifacts, their receipts, and optional gallery annotations are routed. Each artifact is verified against its receipt again on read.
+- Keep the folder private. The viewer accepts requests on IPv4 loopback only. Other programs on that computer can access the visible results. It has no upload, execution, or deletion endpoint.
+
+## Choose inputs for the new tasks
+
+**Multiple views.** Pass matched square renders of one object, with the same scale and framing, on transparent or black backgrounds. Use 32–4096 px images. Front is mandatory. Supply one or more of left, back and right, at 90°, 180° and 270° around the object. Left is the subject’s left side. With Y up and the object facing +Z, this puts the camera at +X. Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with the matching camera FOV in degrees (default 20). There is no automatic fallback. Compare held-out views and surface detail before choosing a model.
+
+**Motion.** Use two completed Kimodo, GEM-X or transition job IDs. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
+
+```sh
+comfy-bridge multiview front.png --left left.png --back back.png --right right.png --engine pixal3d --fov 20 --submit-only
+comfy-bridge multiview front.png --back back.png --engine trellis --submit-only
+comfy-bridge transition WALK_ID DANCE_ID --engine motionbricks --submit-only
+comfy-bridge transition WALK_ID DANCE_ID --engine kimodo --seconds 1 --prompt "Shift weight and prepare to dance." --submit-only
+comfy-bridge transition CLIP_ID CLIP_ID --engine kimodo --end-frame 14 --start-frame 45 --placement world --seconds 1 --submit-only
+```
+
+**Rigs and parts.** `rig --mode auto` creates a draft skeleton and weights. With a compatible existing rig, `--mode weights` keeps the input hierarchy and bind transforms. Review deformations separately. `segment --split` also exports named subsets as GLBs and records their filenames in `info.parts`. Use the part name for follow-up jobs. The cut follows existing faces and may have open boundaries. It does not generate caps or hidden geometry.
+
+```sh
+comfy-bridge rig model.glb --postprocess --beams 2 --submit-only
+comfy-bridge rig RIG_ID --mode weights --postprocess --submit-only
+comfy-bridge segment VIEWS_ID --view 0 --parts points.json --split --submit-only
+comfy-bridge views SEGMENT_ID --part handle --submit-only
+comfy-bridge rig SEGMENT_ID --part handle --submit-only
+```
 
 ## Development
 

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Comfy Bridge · 결과 보기</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <header>
+      <div class="bar">
+        <div class="brand">
+          <svg
+            viewBox="0 0 36 36"
+            width="31"
+            height="31"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.6"
+            stroke-linejoin="round"
+          >
+            <path
+              d="m18 2 14 8v16l-14 8-14-8V10Zm0 32V18L4 10m14 8 14-8M11 6l14 8v8l-7 4"
+            /></svg
+          >comfy-bridge<span>결과 보기</span>
+        </div>
+        <div class="status"><i></i> 이 기기에서만 열림</div>
+        <button id="refresh" title="결과 폴더 다시 읽기" type="button">
+          새로고침
+        </button>
+      </div>
+    </header>
+    <main>
+      <nav id="categories" aria-label="작업 종류"></nav>
+      <div id="empty" hidden>
+        <h1>아직 받은 결과가 없습니다.</h1>
+        <p>이 폴더에 결과를 받은 뒤 새로고침하세요.</p>
+        <code>comfy-bridge fetch JOB_ID --out DIR</code>
+      </div>
+      <section id="workspace" hidden>
+        <div class="rubric">
+          <div>
+            <div class="kicker" id="kind"></div>
+            <h1 id="heading"></h1>
+          </div>
+          <div class="switch" id="modes">
+            <button class="active" id="one">단일 보기</button
+            ><button id="two">비교</button>
+          </div>
+        </div>
+        <div id="desk">
+          <div id="studio">
+            <div id="panels"></div>
+            <div id="timeline" hidden>
+              <div id="playRow">
+                <button id="play">일시 정지</button
+                ><input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value="0"
+                  id="seek"
+                  aria-label="동작 시점"
+                /><span id="time"></span
+                ><select id="rate" aria-label="재생 속도">
+                  <option value="0.25">0.25×</option>
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                </select>
+              </div>
+              <div id="seams"></div>
+            </div>
+            <div class="tools">
+              <small id="hint">드래그로 회전 · 휠로 확대</small>
+              <div id="toolbuttons">
+                <button id="colour" hidden>강조 표시</button
+                ><button id="wire">와이어</button
+                ><button id="turn">자동 회전</button
+                ><button id="reset">시점 초기화</button
+                ><button id="wide" title="화면 넓히기">크게 보기</button>
+              </div>
+            </div>
+          </div>
+          <aside id="info"></aside>
+        </div>
+        <div class="listhead">
+          <h2>작업 목록 <span id="count"></span></h2>
+          <span id="sub"></span>
+        </div>
+        <div id="list"></div>
+      </section>
+      <div id="issue" role="status"></div>
+    </main>
+    <footer>
+      <span>COMFY BRIDGE</span><span>로컬 결과 폴더 · 읽기 전용</span
+      ><a href="/lib/LICENSE">Three.js 라이선스</a>
+    </footer>
+    <dialog id="light">
+      <button autofocus>닫기</button><img alt="입력 이미지 확대" />
+      <p></p>
+    </dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "1": {
+    "class_type": "Comfy3D_transition",
+    "inputs": {
+      "from_id": "",
+      "to_id": "",
+      "engine": "motionbricks",
+      "end_frame": -1,
+      "start_frame": 0,
+      "placement": "align",
+      "seconds": 0.0,
+      "prompt": "",
+      "seed": 42,
+      "request_id": ""
+    }
+  }
+}

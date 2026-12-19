@@ -29,7 +29,9 @@ def integer(lo, hi):
     def parse(text):
         value = int(text)
         if not lo <= value <= hi:
-            raise argparse.ArgumentTypeError(f"expected an integer between {lo} and {hi}")
+            raise argparse.ArgumentTypeError(
+                f"expected an integer between {lo} and {hi}"
+            )
         return value
 
     return parse
@@ -37,12 +39,16 @@ def integer(lo, hi):
 
 def parser():
     shared = Parser(add_help=False, argument_default=argparse.SUPPRESS)
-    shared.add_argument("--json", action="store_true", help="JSON is the default output")
+    shared.add_argument(
+        "--json", action="store_true", help="JSON is the default output"
+    )
     shared.add_argument("--config", help="absolute path to a TOML config")
     shared.add_argument("--transport", choices=["direct", "ssh"])
     shared.add_argument("--host", help="OpenSSH host alias")
     shared.add_argument(
-        "--port", type=integer(1, 65535), help="gateway port on its own loopback interface"
+        "--port",
+        type=integer(1, 65535),
+        help="gateway port on its own loopback interface",
     )
     root = Parser(
         prog="comfy-bridge",
@@ -50,6 +56,26 @@ def parser():
         description="Submit and recover Comfy3D jobs from either host.",
     )
     subs = root.add_subparsers(dest="cmd", required=True)
+    viewer = subs.add_parser(
+        "gallery", parents=[shared], help="read-only, loopback-only results viewer"
+    )
+    viewer.add_argument(
+        "--root",
+        default="comfy-bridge-results",
+        help="parent directory of fetched jobs",
+    )
+    viewer.add_argument(
+        "--listen-port",
+        type=integer(0, 65535),
+        default=8785,
+        help="0 chooses a free port",
+    )
+    viewer.add_argument(
+        "--setup", action="store_true", help="install the pinned Three.js viewer once"
+    )
+    viewer.add_argument(
+        "--archive", help="install viewer from the pinned Three.js tarball offline"
+    )
     for cmd, desc in (
         ("version", "show installed revision"),
         ("capabilities", "offline catalog with arguments"),
@@ -64,12 +90,24 @@ def parser():
             p.add_argument("--limit", type=integer(1, 100), default=10)
         if cmd in {"status", "fetch"}:
             p.add_argument("id")
+        if cmd == "status":
+            p.add_argument(
+                "--wait",
+                type=integer(0, 604800),
+                default=0,
+                metavar="SECONDS",
+                help="poll on one connection until terminal or return the latest status at the deadline",
+            )
         if cmd == "fetch":
             add_download(p)
     for task, spec in TASKS.items():
-        p = subs.add_parser(task, parents=[shared], help=spec["model"] + " -> " + spec["output"])
+        p = subs.add_parser(
+            task, parents=[shared], help=spec["model"] + " -> " + spec["output"]
+        )
         add_inputs(p, task)
-        p.add_argument("--submit-only", action="store_true", help="return the job ID on acceptance")
+        p.add_argument(
+            "--submit-only", action="store_true", help="return the job ID on acceptance"
+        )
         p.add_argument("--request-id", help="unique 32-character lowercase hex ID")
         p.add_argument(
             "--gpu-wait",
@@ -77,13 +115,15 @@ def parser():
             default=0,
             help="seconds to wait if the selected GPU is busy",
         )
-        add_download(p, timeout=120)
+        add_download(p, timeout=600)
     return root
 
 
 def add_download(p, timeout=3600):
     p.add_argument(
-        "--out", default="comfy-bridge-results", help="parent of the job-specific result folder"
+        "--out",
+        default="comfy-bridge-results",
+        help="parent of the job-specific result folder",
     )
     p.add_argument(
         "--timeout",
@@ -94,6 +134,10 @@ def add_download(p, timeout=3600):
 
 
 def run(args):
+    if args.cmd == "gallery":
+        from .gallery import start
+
+        return start(args)
     if args.cmd == "version":
         return {"version": VERSION, "revision": REVISION}
     if args.cmd == "capabilities":
@@ -111,10 +155,17 @@ def run(args):
 
 def main(argv=None):
     command = None
+    viewer = None
     try:
         args = parser().parse_args(argv)
         command = args.cmd
         data = run(args)
+        if command == "gallery" and not isinstance(data, dict):
+            viewer = data
+            data = {
+                "url": "http://127.0.0.1:" + str(viewer.server_port) + "/",
+                "read_only": True,
+            }
         error = None
     except BridgeError as exc:
         error = exc
@@ -122,22 +173,47 @@ def main(argv=None):
         error = BridgeError("INTERRUPTED", "Operation interrupted.", exit_code=130)
     except OSError:
         error = BridgeError(
-            "LOCAL_IO", "Check the local files, directory permissions and free space.", exit_code=5
+            "LOCAL_IO",
+            "Check the local files, directory permissions and free space.",
+            exit_code=5,
         )
     except (ValueError, KeyError, TypeError, RecursionError):
         error = BridgeError("PROTOCOL_ERROR", "Invalid response or data.", exit_code=3)
     if error:
+        if error.code == "INVALID_INPUT" and not error.next_command:
+            error.next_command = (
+                f"comfy-bridge {command} --help"
+                if command
+                else "comfy-bridge capabilities"
+            )
         data = {"id": error.job_id} if error.job_id else None
         if data and error.submitted is not None:
             data["submitted"] = error.submitted
-    envelope = dict(
-        schema_version=1,
-        ok=not error,
-        command=command,
-        data=data,
-        error=error.details() if error else None,
-    )
+    envelope = {
+        "schema_version": 1,
+        "ok": not error,
+        "command": command,
+        "data": data,
+        "error": error.details() if error else None,
+    }
+    if __name__ == "__main__":
+        for section in ("data", "error"):
+            part = envelope[section]
+            suggestion = part.get("next_command") if isinstance(part, dict) else None
+            if isinstance(suggestion, str) and suggestion.startswith("comfy-bridge "):
+                python = "python" if sys.platform == "win32" else "python3"
+                part["next_command"] = (
+                    python
+                    + " -m comfy_bridge "
+                    + suggestion.removeprefix("comfy-bridge ")
+                )
     print(json.dumps(envelope, allow_nan=False, separators=(",", ":")), flush=True)
+    if viewer:
+        with viewer:
+            try:
+                viewer.serve_forever()
+            except KeyboardInterrupt:
+                pass
     return error.exit_code if error else 0
 
 

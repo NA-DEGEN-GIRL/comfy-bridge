@@ -10,7 +10,9 @@ from pathlib import Path
 from . import BridgeError, check_id
 from .transport import NETWORK_ERRORS, unavailable
 
-WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)", re.I)
+WINDOWS_DEVICE = re.compile(
+    r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)", re.IGNORECASE
+)
 
 
 def reject(message):
@@ -20,7 +22,11 @@ def reject(message):
 def manifest(result):
     rid = check_id(result.get("id"))
     entries = result.get("files")
-    if result.get("status") != "completed" or not isinstance(entries, list) or not entries:
+    if (
+        result.get("status") != "completed"
+        or not isinstance(entries, list)
+        or not entries
+    ):
         reject("No completed artifact list.")
     seen = {"receipt.json"}
     for item in entries:
@@ -77,7 +83,10 @@ def save(target, size, digest, chunks):
                 hasher.update(chunk)
         if count != size or hasher.hexdigest() != digest:
             raise BridgeError(
-                "INTEGRITY_MISMATCH", "Size or SHA256 mismatch: " + target.name, exit_code=5, retry=True
+                "INTEGRITY_MISMATCH",
+                "Size or SHA256 mismatch: " + target.name,
+                exit_code=5,
+                retry=True,
             )
         # Create-if-absent on the same filesystem. A concurrent fetch cannot clobber a file.
         try:
@@ -112,7 +121,10 @@ def fetch(client, result, destination):
     if folder.is_symlink() or folder.resolve() != folder:
         reject("Refusing a linked job directory.")
     receipt = (
-        json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        json.dumps(
+            result, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False
+        )
+        + "\n"
     ).encode()
     receipt_hash = hashlib.sha256(receipt).hexdigest()
     same_file(folder / "receipt.json", len(receipt), receipt_hash)
@@ -123,11 +135,11 @@ def fetch(client, result, destination):
         finally:
             chunks.close()
     save(folder / "receipt.json", len(receipt), receipt_hash, [receipt])
-    return dict(
-        id=result["id"],
-        task=result.get("task"),
-        status="completed",
-        folder=str(folder),
-        files=entries,
-        info=result.get("info", {}),
-    )
+    return {
+        "id": result["id"],
+        "task": result.get("task"),
+        "status": "completed",
+        "folder": str(folder),
+        "files": entries,
+        "info": result.get("info", {}),
+    }
