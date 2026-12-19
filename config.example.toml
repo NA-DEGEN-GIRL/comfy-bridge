@@ -1,0 +1,6 @@
+# Copy to the per-user config location shown by "comfy-bridge config".
+# Choose "direct" on the gateway host or "ssh" on a workstation.
+[connection]
+transport = "direct"
+port = 8188
+# host = "my-gpu-alias"  # SSH config alias, only needed for transport = "ssh".

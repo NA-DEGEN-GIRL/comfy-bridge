@@ -1,0 +1,332 @@
+"""Offline acceptance tests. The fake worker binds to loopback and never runs a model."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+from comfy_bridge import BridgeError
+from comfy_bridge.__main__ import main, parser
+from comfy_bridge.artifacts import fetch, manifest
+from comfy_bridge.config import Settings, settings
+from comfy_bridge.transport import Client, tunnel
+from comfy_bridge.workflows import TASKS
+
+RID = "a" * 32
+CONTENT = b"test artifact"
+HEALTH = {"service": "Comfy3D", "backend": False, "idle_seconds": 30}
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def receipt():
+    return {
+        "id": RID,
+        "task": "kimodo",
+        "status": "completed",
+        "files": [
+            {
+                "filename": "test.bin",
+                "type": "output",
+                "subfolder": "comfy3d/" + RID,
+                "sha256": hashlib.sha256(CONTENT).hexdigest(),
+                "bytes": len(CONTENT),
+            }
+        ],
+    }
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, value, status=200):
+        if not isinstance(value, bytes):
+            value = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(value)))
+        self.end_headers()
+        self.wfile.write(value)
+
+    def record(self):
+        path = urlsplit(self.path).path.removeprefix("/api/")
+        self.server.calls.append((self.command, path, self.headers.get("X-Comfy3D-Wake")))
+        return path
+
+    def do_GET(self):
+        s = self.server
+        path = self.record()
+        if path == "comfy3d/health":
+            self.reply(s.health)
+        elif path == "comfy3d/jobs/" + RID and s.job is not None:
+            self.reply(s.job)
+        elif path == "view":
+            self.reply(s.artifact)
+        elif path == "system_stats":
+            if s.busy:
+                self.reply(b"selected GPU busy", 503)
+            else:
+                self.reply({})
+        elif path.startswith("object_info/"):
+            self.reply({path.split("/")[-1]: {}})
+        else:
+            self.reply({}, 404)
+
+    def do_POST(self):
+        s = self.server
+        path = self.record()
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        if path == "upload/image":
+            s.upload = body
+            self.reply({"name": body.split(b'filename="')[1].split(b'"')[0].decode()})
+        elif path == "prompt":
+            s.prompt = json.loads(body)["prompt"]
+            s.job = receipt()
+            if s.disconnect:
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+            else:
+                self.reply({"prompt_id": "example-id"})
+        else:
+            self.reply({}, 400)
+
+
+class BridgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.thread.join()
+        cls.server.server_close()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = patch.dict(
+            os.environ,
+            {
+                "APPDATA": tmp.name,
+                "LOCALAPPDATA": tmp.name,
+                "XDG_STATE_HOME": tmp.name,
+                "XDG_CONFIG_HOME": tmp.name,
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        for key in list(os.environ):
+            if key.startswith("COMFY_BRIDGE_"):
+                del os.environ[key]
+        s = self.server
+        s.calls, s.job, s.artifact, s.health, s.busy, s.disconnect = (
+            [],
+            None,
+            CONTENT,
+            HEALTH,
+            False,
+            False,
+        )
+        self.direct = ["--transport", "direct", "--port", str(s.server_port)]
+        self.client = Client(s.server_port)
+
+    def invoke(self, *args, expected=0):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main(list(args))
+        data = json.loads(out.getvalue())
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        self.assertEqual(code, expected, data)
+        self.assertEqual(data["ok"], code == 0)
+        self.assertEqual(data["schema_version"], 1)
+        return data
+
+    def call(self, *args, expected=0):
+        return self.invoke(*self.direct, *args, "--json", expected=expected)
+
+    def test_offline_catalog(self):
+        data = self.invoke("--json", "capabilities")["data"]
+        self.assertEqual(set(data["tasks"]), set(TASKS))
+        self.assertFalse(data["live_checked"])
+        self.assertEqual(self.server.calls, [])
+        for task, spec in TASKS.items():
+            graph = json.loads((ROOT / "workflows" / "3d" / (task + ".json")).read_text())["1"]
+            self.assertEqual(graph["class_type"], "Comfy3D_" + task)
+            expected = {"file" if key == "source" else key for key in spec["inputs"]}
+            self.assertEqual(set(graph["inputs"]), expected | {"request_id"})
+            for key, item in spec["inputs"].items():
+                if "default" in item:
+                    self.assertEqual(graph["inputs"][key], item["default"])
+
+    def test_config_precedence_with_flags_after_command(self):
+        config = self.root / "example.toml"
+        config.write_text('[connection]\ntransport="ssh"\nhost="test-alias"\nport=1000\n')
+        os.environ["COMFY_BRIDGE_CONFIG"] = str(config)
+        os.environ["COMFY_BRIDGE_PORT"] = "2000"
+        info = self.invoke("config")["data"]
+        self.assertEqual(info["port"], 2000)
+        self.assertEqual(info["sources"]["host"], "config")
+        self.assertNotIn("test-alias", json.dumps(info))
+        self.assertEqual(self.invoke("doctor", *self.direct)["data"]["transport"], "direct")
+
+    def test_invalid_settings_never_dial(self):
+        self.assertEqual(self.invoke("doctor", expected=2)["error"]["code"], "CONFIG_MISSING")
+        with self.assertRaises(BridgeError):
+            settings(parser().parse_args(["doctor", "--transport", "ssh", "--host=-bad"]))
+        self.invoke("doctor", "--config", "relative.toml", expected=2)
+        self.invoke("doctor", "--host", "test-alias", *self.direct, expected=2)
+        self.assertFalse(self.server.calls)
+
+    def test_bad_inputs_never_dial(self):
+        for args in (
+            ["status", "../"],
+            ["kimodo", "x", "--seconds", "nan"],
+            ["trellis", "does-not-exist.png"],
+            ["rig", RID, "--beams", "12"],
+            ["kimodo", "x", "--seed", "-1"],
+            ["fetch", RID, "--timeout", "-1"],
+            ["segment", RID, "--parts", str(self.root / "missing.json")],
+            ["kimodo", "x", "--request-id", "hello"],
+        ):
+            self.call(*args, expected=2)
+        self.assertFalse(self.server.calls)
+
+    def test_gateway_mismatch_before_side_effects(self):
+        self.server.health = {"service": "wrong", "backend": True, "idle_seconds": 30}
+        error = self.call("kimodo", "walk", expected=3)["error"]
+        self.assertEqual(error["code"], "GATEWAY_MISMATCH")
+        self.assertEqual(self.server.calls, [("GET", "comfy3d/health", None)])
+
+    def test_passive_lookup_download_and_cache(self):
+        self.server.job = receipt()
+        self.call("doctor")
+        self.call("status", RID)
+        for _ in range(2):
+            self.call("fetch", RID, "--out", str(self.root))
+        self.assertTrue(all(header is None for _, _, header in self.server.calls))
+        self.assertEqual(sum(path == "view" for _, path, _ in self.server.calls), 1)
+        self.assertEqual((self.root / RID / "test.bin").read_bytes(), CONTENT)
+        self.assertEqual(json.loads((self.root / RID / "receipt.json").read_bytes()), self.server.job)
+
+    def test_job_id_and_no_duplicate_submission(self):
+        args = ["kimodo", "walk", "--seconds", "2", "--request-id", RID, "--submit-only"]
+        result = self.call(*args)
+        self.assertEqual(result["data"]["id"], RID)
+        self.assertEqual(self.server.prompt["1"]["inputs"]["request_id"], RID)
+        self.assertEqual(self.invoke("recent")["data"]["attempts"][0]["id"], RID)
+        self.assertEqual(self.call(*args, expected=4)["error"]["code"], "JOB_EXISTS")
+        self.server.job = None
+        self.assertEqual(self.call(*args, expected=4)["error"]["code"], "REQUEST_RECORDED")
+        self.assertEqual([path for _, path, wake in self.server.calls if wake], ["system_stats"])
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
+
+    def test_lost_submission_response(self):
+        self.server.disconnect = True
+        result = self.call("kimodo", "walk", "--request-id", RID, expected=4)
+        self.assertEqual(result["error"]["code"], "SUBMISSION_UNKNOWN")
+        self.assertFalse(result["error"]["retryable"])
+        self.assertIn(RID, result["error"]["next_command"])
+        self.assertEqual(self.call("status", RID)["data"]["status"], "completed")
+
+    def test_busy_stops_before_post(self):
+        self.server.busy = True
+        result = self.call("kimodo", "walk", expected=3)
+        self.assertEqual(result["error"]["code"], "GPU_BUSY")
+        self.assertTrue(result["error"]["retryable"])
+        self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+
+    def test_upload_uses_generated_name(self):
+        path = self.root / "personal input.png"
+        path.write_bytes(CONTENT)
+        self.call("trellis", str(path), "--submit-only")
+        self.assertNotIn(b"personal", self.server.upload)
+        self.assertIn(CONTENT, self.server.upload)
+        self.assertRegex(self.server.prompt["1"]["inputs"]["file"], r"^[a-f0-9]{32}\.png$")
+
+    def test_job_state_failures(self):
+        for state, code in (("queued", "WAIT_TIMEOUT"), ("failed", "JOB_FAILED")):
+            self.server.job = {"id": RID, "status": state}
+            result = self.call("fetch", RID, "--timeout", "0", expected=4)
+            self.assertEqual(result["error"]["code"], code)
+            self.assertEqual(result["data"]["id"], RID)
+        self.server.job = {"id": "b" * 32, "status": "completed"}
+        self.assertEqual(self.call("status", RID, expected=3)["error"]["code"], "PROTOCOL_ERROR")
+
+    def test_integrity_and_collision(self):
+        self.server.job = receipt()
+        self.server.artifact = b"wrong"
+        err = self.call("fetch", RID, "--out", str(self.root), expected=5)
+        self.assertEqual(err["error"]["code"], "INTEGRITY_MISMATCH")
+        self.assertEqual(list((self.root / RID).iterdir()), [])
+        target = self.root / RID / "test.bin"
+        target.write_bytes(b"local")
+        self.assertEqual(
+            self.call("fetch", RID, "--out", str(self.root), expected=5)["error"]["code"],
+            "OUTPUT_CONFLICT",
+        )
+        self.assertEqual(target.read_bytes(), b"local")
+
+    def test_unsafe_manifest(self):
+        for name in ["../a", "x/y", r"x\y", "receipt.JSON", "x.", "NUL.txt", "LPT1", "a:b"]:
+            r = receipt()
+            r["files"][0]["filename"] = name
+            with self.assertRaises(BridgeError):
+                manifest(r)
+        r = receipt()
+        r["files"].append(dict(r["files"][0], filename="TEST.bin"))
+        with self.assertRaises(BridgeError):
+            manifest(r)
+        r = receipt()
+        r["files"][0]["subfolder"] = "somewhere-else"
+        with self.assertRaises(BridgeError):
+            manifest(r)
+
+    def test_symlink_refused(self):
+        other = self.root / "other"
+        other.mkdir()
+        try:
+            (self.root / RID).symlink_to(other, target_is_directory=True)
+        except OSError:
+            self.skipTest("Symlink privilege unavailable")
+        with self.assertRaises(BridgeError):
+            fetch(self.client, receipt(), self.root)
+        self.assertFalse(list(other.iterdir()))
+
+    def test_tunnel_and_cleanup(self):
+        cfg = Settings("ssh", 9876, "test-alias", {}, self.root)
+        with (
+            patch("comfy_bridge.transport.subprocess.Popen") as popen,
+            patch("socket.create_connection"),
+        ):
+            p = popen.return_value
+            p.poll.return_value = None
+            p.wait.side_effect = [subprocess.TimeoutExpired("ssh", 4), 0]
+            with self.assertRaises(RuntimeError), tunnel(cfg) as port:
+                self.assertIn(f"127.0.0.1:{port}:127.0.0.1:9876", popen.call_args.args[0])
+                raise RuntimeError
+            p.terminate.assert_called_once()
+            p.kill.assert_called_once()
+            self.assertEqual(p.wait.call_count, 2)
+
+    def test_unavailable_tunnel_has_no_fallback(self):
+        with patch("comfy_bridge.transport.subprocess.Popen", side_effect=OSError):
+            value = self.invoke("doctor", "--transport", "ssh", "--host", "test-alias", expected=3)
+        self.assertEqual(value["error"]["code"], "TUNNEL_FAILED")
+        self.assertFalse(self.server.calls)
+
+
+if __name__ == "__main__":
+    unittest.main()

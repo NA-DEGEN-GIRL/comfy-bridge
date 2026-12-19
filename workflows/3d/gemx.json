@@ -1,0 +1,11 @@
+{
+  "1": {
+    "class_type": "Comfy3D_gemx",
+    "inputs": {
+      "file": "",
+      "camera": "static",
+      "postprocess": true,
+      "request_id": ""
+    }
+  }
+}

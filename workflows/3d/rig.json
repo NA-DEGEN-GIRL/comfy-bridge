@@ -1,0 +1,11 @@
+{
+  "1": {
+    "class_type": "Comfy3D_rig",
+    "inputs": {
+      "file": "",
+      "seed": 42,
+      "beams": 10,
+      "request_id": ""
+    }
+  }
+}

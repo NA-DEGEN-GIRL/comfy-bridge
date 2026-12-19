@@ -1,0 +1,12 @@
+{
+  "1": {
+    "class_type": "Comfy3D_kimodo",
+    "inputs": {
+      "prompt": "A person walks forward at a relaxed pace.",
+      "seconds": 3.0,
+      "steps": 30,
+      "seed": 42,
+      "request_id": ""
+    }
+  }
+}

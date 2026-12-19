@@ -1,0 +1,12 @@
+{
+  "1": {
+    "class_type": "Comfy3D_trellis",
+    "inputs": {
+      "file": "",
+      "resolution": 512,
+      "atlas": 1024,
+      "seed": 42,
+      "request_id": ""
+    }
+  }
+}
