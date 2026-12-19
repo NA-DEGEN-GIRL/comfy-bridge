@@ -21,12 +21,24 @@ On failure, `error` contains `code`, `message`, `retryable` and `next_command`. 
 
 `retryable` applies to the current operation. After a task is accepted, a wait or download failure sets `data.submitted` to true, keeps the ID and disables replay of the task. Use `fetch` with that ID. `--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 120 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
 
+## Gateway contract
+
+A compatible deployment needs a loopback HTTP gateway, durable job storage and the output nodes listed in the [workflow examples](../workflows/3d/). The [test server](../tests/test_bridge.py) supplies example responses for integration tests. It keeps one synthetic job in memory and has no GPU worker.
+
+An idle gateway can answer `GET /api/comfy3d/health` with the following JSON. The client adds its own envelope and transport fields when printing the result of `doctor`.
+
+```json
+{"service":"Comfy3D","backend":false,"idle_seconds":180}
+```
+
+Health, job lookup and artifact reads must work without starting the worker. The client signals explicit preparation with `X-Comfy3D-Wake: 1` on `GET /api/system_stats`. Use the client-generated `request_id` as the durable job ID and return a separate `prompt_id` from `POST /api/prompt`. Store a completed job with `id`, `task`, `status` and a `files` array. Each file requires a plain `filename`, `type` equal to `output`, `subfolder` equal to `comfy3d/ID`, its byte count in `bytes` and its SHA-256 in `sha256`. See [receipt validation](../comfy_bridge/artifacts.py) for the full checks.
+
 ## Submission lifecycle
 
 1. Validate inputs before network access. Verify the gateway response at `GET /api/comfy3d/health`. Its identifying fields are `service`, `backend` and `idle_seconds`. This API currently lacks a server build identifier.
 2. For a user-supplied request ID, check for a previous job or local attempt first. Check any input job dependencies before waking the worker.
 3. Prepare with `GET /api/system_stats` and the explicit wake header. Verify the specific node via `GET /api/object_info/Comfy3D_TASK`. Upload any local file as a multipart part named `image` to `POST /api/upload/image`, using a random file name.
-4. Record the request ID locally before `POST /api/prompt`. The graph contains exactly one supported node with its `request_id`. A successful submission returns both the bridge job ID and a ComfyUI prompt ID. Use the bridge ID for all recovery. The gateway reserves IDs before forwarding prompts and rejects duplicates.
+4. Record the request ID locally before `POST /api/prompt`. The graph contains exactly one supported node with its `request_id`. The CLI reports both this bridge job ID and the ComfyUI prompt ID. Use the bridge ID for all recovery. The gateway reserves IDs before forwarding prompts and rejects duplicates.
 5. Read `GET /api/comfy3d/jobs/ID` for queued, running, completed or failed state. The gateway serves stored jobs and `GET /api/view` artifacts even with ComfyUI asleep. Results must match the requested job, output subfolder, declared size and SHA-256.
 6. Write verified files using a temporary file and an atomic no-replace rename on Windows or a hard link on Linux. An existing matching file is reused. A different file is preserved. The completed download is marked by a local `receipt.json`. Partial verified files are reusable after interruption.
 

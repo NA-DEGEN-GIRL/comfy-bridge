@@ -30,3 +30,4 @@
 **/journal/
 **/runs/
 **/dist/
+**/.private/

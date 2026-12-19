@@ -2,7 +2,20 @@
 
 Run 3D and motion jobs from a terminal or an agent. Both hosts use the same commands. A workstation uses a short-lived OpenSSH tunnel. The machine running the gateway connects to its own loopback interface. The only runtime dependencies are Python 3.11+ and, for SSH mode, the system OpenSSH client.
 
-This client targets an existing **Comfy3D gateway** with durable job receipts and the matching ComfyUI output nodes. A stock ComfyUI port will fail the identity check. The gateway, GPU policy, model environments and browser workflows remain independently managed.
+**For live jobs you need a compatible Comfy3D gateway and matching ComfyUI output nodes.** This repository provides the client, API examples and tests. It does not install the gateway, nodes or models. A stock ComfyUI port will fail the identity check.
+
+Use this project if you want an agent to submit a job on one computer, recover it by ID from another and verify every downloaded file. For an existing ComfyUI deployment, start with the [gateway contract](docs/protocol.md#gateway-contract) and [API graphs](workflows/3d/). The [loopback test server](tests/test_bridge.py) shows how to exercise the client without a live worker.
+
+## Try it without a GPU
+
+From the checkout, use Python 3.11 or later (`python3` on Linux).
+
+```sh
+python -m comfy_bridge capabilities --json
+python -m unittest discover -s tests -v
+```
+
+The first command prints the six local task schemas. The tests exercise submission, recovery and file verification on synthetic data. These commands need no SSH configuration, model files or running ComfyUI instance.
 
 ## Install from a Git checkout
 
@@ -76,4 +89,4 @@ python -m unittest discover -s tests -v
 
 Tests use synthetic data and a loopback HTTP stub. They do not require a GPU. For a live check, compare passive doctor responses on both machines, submit one small job, fetch on both, and compare the SHA-256 values with each other and with the receipt. Repeat in the other direction. See [the release checklist](docs/protocol.md#release-checklist).
 
-Only the reusable client, documentation, tests and sanitized examples belong in Git. Keep credentials, site deployment files, storage and GPU policies, request journals, assets and results outside the checkout.
+Only the reusable client, documentation, tests and sanitized examples belong in Git. Keep credentials, site deployment files, storage and GPU policies, request journals, assets and results outside the checkout. A local `.private/` directory is explicitly ignored. The client never reads it automatically.
