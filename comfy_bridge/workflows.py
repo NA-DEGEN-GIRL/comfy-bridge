@@ -139,6 +139,10 @@ TASKS = {
     "rig": {
         "model": "SkinTokens",
         "output": "rigged GLB",
+        "rules": [
+            "Use --mode weights only on an existing compatible rig job or single-skin GLB.",
+            "Use --part with a split segmentation ID and --mode auto.",
+        ],
         "inputs": {
             "source": dict(GLB, job_types=GLB["job_types"] + ["rig"]),
             "mode": {"type": "text", "choices": ["auto", "weights"], "default": "auto"},
@@ -364,6 +368,11 @@ def validate(args):
     if args.cmd == "transition" and 0 < params["seconds"] < 0.4:
         invalid("Use 0.4 to 6 seconds for Kimodo or omit --seconds.", "seconds")
     if args.cmd in ("rig", "views") and args.part:
+        if args.cmd == "rig" and args.mode == "weights":
+            invalid(
+                "A split part has no bound skin. Use --mode auto or omit --part.",
+                "part",
+            )
         if not dependencies or not re.fullmatch(
             r"[a-zA-Z][a-zA-Z0-9._-]{0,63}", args.part
         ):

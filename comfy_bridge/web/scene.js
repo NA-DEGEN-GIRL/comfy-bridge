@@ -228,7 +228,6 @@ function rigOverlay(object, scene) {
 }
 export async function panel(el, key, raw, clip, ratio = 1) {
   const canvas = document.createElement("canvas");
-  el.replaceChildren(canvas);
   const gl = new T.WebGLRenderer({
     alpha: true,
     antialias: true,
@@ -444,6 +443,7 @@ export async function panel(el, key, raw, clip, ratio = 1) {
     gl.forceContextLoss();
     canvas.remove();
   }
+  el.replaceChildren(canvas);
   reset();
   resize();
   ctl.addEventListener("change", () => draw());

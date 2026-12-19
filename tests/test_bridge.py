@@ -491,6 +491,14 @@ class BridgeTests(unittest.TestCase):
             self.call("transition", RID, RID, "--engine", "kimodo", *extra, expected=2)
         self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
 
+    def test_part_is_not_a_skin_and_invalid_options_are_actionable(self):
+        result = self.call(
+            "rig", RID, "--mode", "weights", "--part", "head", expected=2
+        )
+        self.assertEqual(result["error"]["field"], "part")
+        self.assertEqual(result["error"]["next_command"], "comfy-bridge rig --help")
+        self.assertFalse(self.server.calls)
+
     def test_split_part_and_weights_routing(self):
         self.server.job = dict(
             receipt(),

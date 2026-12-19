@@ -767,6 +767,8 @@ $("wide").onclick = () => {
   $("wide").textContent = wide ? "기본 크기" : "크게 보기";
 };
 async function init() {
+  const wasReady = window.galleryReady;
+  window.galleryReady = false;
   try {
     const data = await get("/api/jobs", "json");
     all = data.items.sort(
@@ -798,6 +800,7 @@ async function init() {
     selectedFile = null;
     render();
   } catch (e) {
+    window.galleryReady = wasReady;
     $("issue").textContent = e.message;
     console.error(e);
   }
