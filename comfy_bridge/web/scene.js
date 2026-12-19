@@ -226,7 +226,23 @@ function rigOverlay(object, scene) {
   });
   return overlay;
 }
-export async function panel(el, key, raw, clip, ratio = 1) {
+export function partColor(name, parts) {
+  const names = Object.keys(parts || {})
+    .filter((n) => n !== "unclassified")
+    .sort();
+  const index = Math.max(0, names.indexOf(name));
+  const colors = [
+    "#ff7648",
+    "#39cbe8",
+    "#f5ce51",
+    "#b38aff",
+    "#69dc90",
+    "#ef70b7",
+  ];
+  return colors[index] || "hsl(" + ((index * 137.5) % 360) + ", 84%, 65%)";
+}
+
+export async function panel(el, key, raw, clip, ratio = 1, parts = {}) {
   const canvas = document.createElement("canvas");
   const gl = new T.WebGLRenderer({
     alpha: true,
@@ -296,14 +312,6 @@ export async function panel(el, key, raw, clip, ratio = 1) {
     model.scale.multiplyScalar(scale);
     model.position.addScaledVector(center, -scale);
     model.updateMatrixWorld(true);
-    console.log(
-      key,
-      "bounds",
-      size
-        .toArray()
-        .map((n) => n.toFixed(3))
-        .join("/"),
-    );
     if (crown) {
       const pmrem = new T.PMREMGenerator(gl),
         room = new RoomEnvironment();
@@ -345,6 +353,11 @@ export async function panel(el, key, raw, clip, ratio = 1) {
       let node = m,
         part = false;
       while (node) {
+        const label = node.userData?.asset_part;
+        if (typeof label === "string") {
+          part = label === "unclassified" ? false : label;
+          break;
+        }
         if (
           node.name &&
           !/^unclassified/i.test(node.name) &&
@@ -352,13 +365,13 @@ export async function panel(el, key, raw, clip, ratio = 1) {
           node.type !== "Scene" &&
           !/^Scene|^RootNode/i.test(node.name)
         )
-          part = true;
+          part = node.name;
         node = node.parent;
       }
       if (key === "segment" && part) {
-        m.material = mat(0xff7648, 0.52, 0.05);
+        m.material = mat(partColor(part, parts), 0.52, 0.05);
         m.material.side = T.DoubleSide;
-        m.material.emissive.setHex(0x4f1503);
+        m.material.emissive.copy(m.material.color).multiplyScalar(0.07);
         materialCache.push([m, base, m.material]);
       }
       if (key === "rig") {

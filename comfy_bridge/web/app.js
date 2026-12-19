@@ -1,4 +1,4 @@
-import { panel, motionData } from "./scene.js";
+import { panel, motionData, partColor } from "./scene.js";
 const $ = (q) => document.getElementById(q);
 const create = (tag, cls = "", text = "") => {
   const n = document.createElement(tag);
@@ -239,9 +239,15 @@ function command(j) {
   }
   return s + " --submit-only";
 }
-function row(el, a, b) {
+function row(el, a, b, color) {
   let r = create("div", "entry");
   r.append(create("span", "", a), create("b", "", b));
+  if (color) {
+    const dot = create("span", "", "● ");
+    dot.style.color = color;
+    dot.setAttribute("aria-hidden", "true");
+    r.firstChild.prepend(dot);
+  }
   el.append(r);
 }
 function imageViewer(title, url) {
@@ -324,6 +330,7 @@ function details(j = active) {
         stats,
         name === "unclassified" ? "선택 밖의 면" : name,
         num(r.faces) + "면",
+        name === "unclassified" ? null : partColor(name, info.parts),
       );
   if (dur(j)) row(stats, "전체 길이", dur(j) + " · " + info.frames + "프레임");
   if (info.interior_frames) {
@@ -552,6 +559,7 @@ function pane(j, i, token) {
       raw,
       m.clip,
       Math.min(window.devicePixelRatio || 1, 1.7),
+      j.info.parts,
     );
     if (token !== generation) {
       sc.destroy();
@@ -561,13 +569,18 @@ function pane(j, i, token) {
     sc.toggle(emphasis);
     sc.wire(wire);
     sc.resize();
-    if (j.note.angle != null) sc.pose(j.note.angle);
+    if (i && active.note.angle != null && !isMotion(j))
+      sc.pose(active.note.angle + (j.note.yaw || 0) - (active.note.yaw || 0));
+    else if (j.note.angle != null) sc.pose(j.note.angle);
     // Preview future jobs without creating files or sending meshes to a renderer.
     if (!j.cover && !extra(j, ".webp") && !selectedFile) {
       const thumb = document.createElement("canvas");
       const frame = sc.gl.domElement;
       thumb.width = 384;
-      thumb.height = Math.max(1, Math.round((384 * frame.height) / frame.width));
+      thumb.height = Math.max(
+        1,
+        Math.round((384 * frame.height) / frame.width),
+      );
       thumb.getContext("2d").drawImage(frame, 0, 0, thumb.width, thumb.height);
       j.cover = thumb.toDataURL("image/webp", 0.86);
       const slot = document.querySelector('[data-id="' + j.id + '"] .cover');
@@ -743,7 +756,7 @@ $("rate").onchange = () => {
 $("reset").onclick = () => {
   spinning = false;
   $("turn").classList.remove("active");
-  for (const m of models) {
+  for (const m of [...models].reverse()) {
     m.scene?.reset();
     if (m.j.note.angle != null) m.scene?.pose(m.j.note.angle);
   }
@@ -773,8 +786,7 @@ async function init() {
     const data = await get("/api/jobs", "json");
     all = data.items.sort(
       (a, b) =>
-        (a.note.order ?? -1) - (b.note.order ?? -1) ||
-        b.finished - a.finished,
+        (a.note.order ?? -1) - (b.note.order ?? -1) || b.finished - a.finished,
     );
     $("empty").hidden = !!all.length;
     $("workspace").hidden = !all.length;
