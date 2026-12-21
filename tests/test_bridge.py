@@ -353,6 +353,18 @@ class BridgeTests(unittest.TestCase):
         self.assertTrue(result["error"]["retryable"])
         self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
 
+    def test_pixal_single_upload(self):
+        a = self.root / "art.png"
+        a.write_bytes(b"one")
+        self.call("multiview", str(a), "--engine", "pixal3d", "--submit-only")
+        p = self.server.prompt["1"]["inputs"]
+        self.assertRegex(p["front"], r"^[a-f0-9]{32}\.png$")
+        self.assertEqual([p[k] for k in ("left", "back", "right")], ["", "", ""])
+        self.assertEqual((p["engine"], p["resolution"]), ("pixal3d", 1024))
+        self.assertEqual(
+            sum(path == "upload/image" for _, path, _ in self.server.calls), 1
+        )
+
     def test_multiview_uploads(self):
         a, b = self.root / "front.png", self.root / "side.webp"
         a.write_bytes(b"one")
@@ -382,6 +394,8 @@ class BridgeTests(unittest.TestCase):
         b.write_bytes(b"b")
         for argv in [
             ["multiview", str(a), "--engine", "trellis"],
+            ["multiview", str(a), "--engine", "pixal3d", "--resolution", "512"],
+            ["multiview", str(a), "--left", str(a), "--engine", "pixal3d"],
             ["multiview", str(a), "--left", str(a), "--engine", "trellis"],
             [
                 "multiview",

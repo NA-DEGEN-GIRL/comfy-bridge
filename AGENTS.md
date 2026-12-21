@@ -13,7 +13,7 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 
 ## Choosing a task
 
-- Use `trellis` for a single image. Use `multiview` for matching square images of one subject. Pick the engine explicitly and check the view and camera conventions in `capabilities`.
+- Use `trellis` for a single TRELLIS.2 image. For one Pixal3D image use `multiview FRONT --engine pixal3d` with a compatible gateway. Supply the original image and inspect `conditioned-front.png` in the results. Use matching square images of one subject for multiple views. Pick the engine explicitly and check the view and camera conventions in `capabilities`.
 - Use `kimodo` for a description and `gemx` for a video. Use `transition` on two completed motion IDs. Omit all generation controls for MotionBricks. Choose Kimodo for an explicit duration or prompt. Read `transition-report.json` and respect the BVH-to-metre conversion of 0.01.
 - Use `rig` for a draft or `rig --mode weights` to preserve an existing skeleton. Use `views`, then `segment --split`, to export named face sets. Use `--part NAME` with that segmentation ID to process one subset.
 - Keep selection, semantic review and Blender edits in the caller. Use the optional local `gallery` command when a human wants to compare fetched results. It stays in the foreground and has no GPU job controls.

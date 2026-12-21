@@ -32,7 +32,7 @@ TASKS = {
         },
     },
     "multiview": {
-        "model": "TRELLIS.2 or Pixal3D, matched front and one to three side/back views",
+        "model": "Pixal3D single image or matched views with Pixal3D or TRELLIS.2",
         "output": "GLB, model statistics and input thumbnails",
         "inputs": {
             "front": IMAGE,
@@ -49,26 +49,34 @@ TASKS = {
             "seed": SEED,
         },
         "constraints": {
-            "at_least_one_of": ["left", "back", "right"],
             "camera_azimuth_degrees": {
                 "front": 0,
                 "left": 90,
                 "back": 180,
                 "right": 270,
             },
-            "square_image_side_pixels": [32, 4096],
+            "image_side_pixels": [32, 4096],
+            "square_required_for_multiple_views": True,
             "by_engine": {
-                "pixal3d": {"resolution": [1024]},
+                "pixal3d": {
+                    "resolution": [1024],
+                    "views": [1, 2, 3, 4],
+                    "single_image": "Dedicated checkpoint, alpha or BiRefNet, centered crop",
+                },
                 "trellis": {
                     "resolution": [512, 1024],
+                    "views": [2, 3, 4],
+                    "at_least_one_of": ["left", "back", "right"],
                     "ignored_default_only": {"fov": 20},
                 },
             },
         },
         "rules": [
-            "Supply front plus at least one of left/back/right, at 90-degree intervals.",
+            "For Pixal3D, front alone selects its single-image checkpoint. A rectangular image is accepted.",
+            "For multiple views supply front plus one or more of left/back/right, at 90-degree intervals.",
+            "Use the trellis command for a single TRELLIS.2 image.",
             "Left is the subject's left side (+X camera for a +Z-facing subject, Y up).",
-            "Use aligned square views with alpha or black backgrounds. FOV is for Pixal3D.",
+            "Multiple views require aligned squares with alpha or black backgrounds. FOV is for Pixal3D.",
             "Pixal3D uses 1024. TRELLIS uses 512 or 1024.",
         ],
     },
@@ -355,14 +363,12 @@ def validate(args):
             continue
         params[key] = value
     if args.cmd == "multiview":
-        if len(uploads) < 2 or len(
-            {path.resolve() for path in uploads.values()}
-        ) != len(uploads):
-            invalid(
-                "Use distinct images for front and at least one of --left, --back or --right."
-            )
+        if args.engine == "trellis" and len(uploads) < 2:
+            invalid("Provide a second view or use the trellis command for one image.")
+        if len({path.resolve() for path in uploads.values()}) != len(uploads):
+            invalid("Use a distinct image for each direction.")
         if args.engine == "pixal3d" and args.resolution != 1024:
-            invalid("Pixal3D multiview requires --resolution 1024.", "resolution")
+            invalid("Pixal3D requires --resolution 1024.", "resolution")
         if args.engine == "trellis" and args.fov != 20:
             invalid("--fov is only supported by Pixal3D.", "fov")
     if args.cmd == "transition" and 0 < params["seconds"] < 0.4:

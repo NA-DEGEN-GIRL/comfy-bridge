@@ -66,7 +66,7 @@ Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Eve
 | Command | Model or step | Result |
 | --- | --- | --- |
 | `trellis` | TRELLIS.2 from PNG, JPEG or WebP | Textured GLB |
-| `multiview` | TRELLIS.2 or Pixal3D from two to four views | Textured GLB, metrics, inputs |
+| `multiview` | Pixal3D from one to four views or TRELLIS.2 from two to four | Textured GLB, metrics, inputs |
 | `kimodo` | Kimodo from a motion description | BVH, NPZ and JSON |
 | `gemx` | GEM-X from a single-person video | NPZ, JSON and PT |
 | `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
@@ -103,7 +103,9 @@ Open the loopback URL in the JSON response. Use `--listen-port 0` to request a f
 
 ## Choose inputs for the new tasks
 
-**Multiple views.** Pass matched square renders of one object, with the same scale and framing, on transparent or black backgrounds. Use 32–4096 px images. Front is mandatory. Supply one or more of left, back and right, at 90°, 180° and 270° around the object. Left is the subject’s left side. With Y up and the object facing +Z, this puts the camera at +X. Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with the matching camera FOV in degrees (default 20). There is no automatic fallback. Compare held-out views and surface detail before choosing a model.
+**One image with Pixal3D.** Use `comfy-bridge multiview art.png --engine pixal3d --submit-only` with a gateway that supports single-image Pixal3D. Supplying only the front image selects the single-image checkpoint. Each side may be 32–4096 px. The worker uses the alpha channel when present or runs BiRefNet on opaque images. It centers the foreground with a 1.1 crop factor. Check `conditioned-front.png` for lost detail along with the original input thumbnail. For a comparison, pass the same original to `comfy-bridge trellis art.png --resolution 1024 --submit-only`.
+
+**Multiple views.** Pass matched square views of one object, with the same scale and framing, on transparent or black backgrounds. Use 32–4096 px images. Front is mandatory. Supply one or more of left, back and right, at 90°, 180° and 270° around the object. Left is the subject’s left side. With Y up and the object facing +Z, this puts the camera at +X. Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with the matching camera FOV in degrees (default 20). There is no automatic fallback. Compare held-out views and surface detail before choosing a model.
 
 **Motion.** Use two completed Kimodo, GEM-X or transition job IDs. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
 
