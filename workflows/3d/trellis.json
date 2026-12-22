@@ -3,7 +3,9 @@
     "class_type": "Comfy3D_trellis",
     "inputs": {
       "file": "",
-      "resolution": 512,
+      "quality": "high",
+      "faces": 30000,
+      "resolution": 1024,
       "atlas": 1024,
       "seed": 42,
       "request_id": ""

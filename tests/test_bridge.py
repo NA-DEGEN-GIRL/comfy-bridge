@@ -170,15 +170,15 @@ class BridgeTests(unittest.TestCase):
                 (ROOT / "workflows" / "3d" / (task + ".json")).read_text()
             )["1"]
             self.assertEqual(graph["class_type"], "Comfy3D_" + task)
-            # The example graphs omit the opt-in triangle target.
+            # The example graphs use the resolved high preset with no size limit.
             expected = {
                 "file" if key == "source" else key
                 for key in spec["inputs"]
-                if key not in ("quality", "faces")
+                if key != "max_size_mb"
             }
             self.assertEqual(set(graph["inputs"]), expected | {"request_id"})
             for key, item in spec["inputs"].items():
-                if key in ("quality", "faces"):
+                if key == "max_size_mb":
                     self.assertIsNone(item["default"])
                     continue
                 if (
@@ -236,6 +236,7 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(self.server.calls)
 
     def test_failure_before_prompt_reports_no_submission(self):
+        self.enable_presets()
         request = ["kimodo", "walk", "--request-id", RID]
         self.assertEqual(self.invoke(*request, expected=2)["data"], {"submitted": False})
         for method, cause, code in (
@@ -243,9 +244,10 @@ class BridgeTests(unittest.TestCase):
             ("prepare", KeyboardInterrupt(), 130),
             ("upload", BridgeError("CONNECTION_FAILED", "upload interrupted", exit_code=3), 3),
         ):
-            with self.subTest(method=method), patch.object(Client, method, side_effect=cause):
+            with self.subTest(method=method), patch.object(Client, method, side_effect=cause) as call:
                 cmd = self.mesh_commands()[0] if method == "upload" else request
                 self.assertEqual(self.call(*cmd, expected=code)["data"], {"submitted": False})
+                call.assert_called_once()
         with patch("comfy_bridge.jobs.record", side_effect=OSError):
             self.assertEqual(self.call(*request, expected=5)["data"], {"submitted": False})
         self.assertFalse(any(path == "prompt" for _, path, _ in self.server.calls))
@@ -270,7 +272,8 @@ class BridgeTests(unittest.TestCase):
         self.server.job = receipt()
         self.server.job["info"] = {
             "workflow_version": "fixture-v1",
-            "options": {"quality": "low", "faces": 6000},
+            "options": {"quality": "low", "faces": 6000, "max_size_mb": 2.5},
+            "size_budget": {"max_bytes": 2500000, "final_bytes": len(CONTENT), "met": True},
             "warnings": ["Example warning"],
         }
         self.server.job["task"] = "trellis"
@@ -413,16 +416,25 @@ class BridgeTests(unittest.TestCase):
 
     def test_face_options_catalog_and_help(self):
         tasks = self.invoke("capabilities")["data"]["tasks"]
-        presets = {"low": 6000, "medium": 30000, "high": 120000, "max": 300000}
+        presets = {
+            "preview": 6000, "low": 6000, "medium": 15000,
+            "high": 30000, "max": 50000, "source": 300000,
+        }
         for name, task in tasks.items():
             inputs = task["inputs"]
             if name not in ("trellis", "multiview"):
-                self.assertTrue({"quality", "faces"}.isdisjoint(inputs))
+                self.assertTrue({"quality", "faces", "max_size_mb"}.isdisjoint(inputs))
                 continue
-            for key in ("quality", "faces"):
-                self.assertEqual(inputs[key]["cli"], "--" + key)
+            for key in ("quality", "faces", "max_size_mb"):
+                self.assertEqual(inputs[key]["cli"], "--" + key.replace("_", "-"))
                 self.assertFalse(inputs[key]["required"])
-                self.assertIsNone(inputs[key]["default"])
+            self.assertEqual(inputs["quality"]["default"], "high")
+            self.assertEqual(inputs["faces"]["default"], 30000)
+            self.assertEqual(inputs["resolution"]["default"], 1024)
+            self.assertIsNone(inputs["max_size_mb"]["default"])
+            self.assertEqual(inputs["max_size_mb"]["type"], "float")
+            self.assertEqual(inputs["max_size_mb"]["min"], 0.000001)
+            self.assertEqual(inputs["max_size_mb"]["bytes_per_unit"], 1000000)
             self.assertEqual(inputs["quality"]["choices"], list(presets))
             self.assertEqual(inputs["quality"]["target_faces"], presets)
             self.assertNotIn("client_only", inputs["quality"])
@@ -437,18 +449,19 @@ class BridgeTests(unittest.TestCase):
             for key, count in presets.items():
                 self.assertIn(f"{key}={count}", help_text)
             self.assertIn("1000 to 300000", help_text)
-            self.assertIn("150000 triangles at 512", help_text)
-            self.assertIn("Omit both", help_text)
+            self.assertIn("--max-size-mb", help_text)
+            self.assertIn("decimal MB", help_text)
+            self.assertIn("selects high", help_text)
             self.assertIn("override individual preset values", help_text)
             self.assertIn("without --quality", help_text)
         defaults = "default_faces_by_resolution"
         self.assertEqual(
             tasks["trellis"]["constraints"][defaults],
-            {"512": 150000, "1024": 300000, "1536": 300000},
+            {"512": 30000, "1024": 30000, "1536": 30000},
         )
         engines = tasks["multiview"]["constraints"]["by_engine"]
-        self.assertEqual(engines["trellis"][defaults], {"512": 150000, "1024": 300000})
-        self.assertEqual(engines["pixal3d"][defaults], {"1024": 120000})
+        self.assertEqual(engines["trellis"][defaults], {"512": 30000, "1024": 30000})
+        self.assertEqual(engines["pixal3d"][defaults], {"1024": 30000})
         self.assertEqual(engines["trellis"]["atlas_by_resolution"], {"512": 1024, "1024": 2048})
         self.assertEqual(engines["pixal3d"]["atlas_by_resolution"], {"1024": 2048})
         self.assertNotIn("atlas", tasks["multiview"]["inputs"])
@@ -472,37 +485,37 @@ class BridgeTests(unittest.TestCase):
     def enable_presets(self):
         fields = {
             "faces": ["INT", {"min": 1000, "max": 300000}],
-            "quality": [["default", "low", "medium", "high", "max"], {"default": "default"}],
+            "quality": [["preview", "low", "medium", "high", "max", "source"], {"default": "high"}],
+            "max_size_mb": ["FLOAT", {"min": 0, "max": 1000000}],
         }
         self.server.node_info = {"input": {"optional": fields}}
 
-    def test_legacy_mesh_defaults_and_faces_only(self):
+    def test_high_mesh_defaults_and_faces_only(self):
+        self.enable_presets()
         for cmd, custom in zip(self.mesh_commands(), (1000, 23456, 300000, 7000)):
             with self.subTest(cmd=cmd):
-                self.server.node_info = {}
                 original = self.mesh_prompt(cmd)
-                self.assertNotIn("quality", original)
-                self.assertNotIn("faces", original)
-                self.assertEqual(original["resolution"], 512 if cmd[0] == "trellis" else 1024)
+                self.assertEqual(original["quality"], "high")
+                self.assertEqual(original["faces"], 30000)
+                self.assertNotIn("max_size_mb", original)
+                self.assertEqual(original["resolution"], 1024)
                 self.assertEqual(original.get("atlas"), 1024 if cmd[0] == "trellis" else None)
-                self.server.node_info = {"input": {"required": {"faces": ["INT"]}}}
                 result = self.mesh_prompt(cmd, "--faces", str(custom))
-                self.assertEqual(set(result), set(original) | {"faces"})
+                self.assertEqual(set(result), set(original))
                 self.assertIs(type(result["faces"]), int)
                 self.assertEqual(result["faces"], custom)
-                for key in ("resolution", "atlas", "engine", "fov", "seed"):
+                for key in ("quality", "resolution", "atlas", "engine", "fov", "seed"):
                     self.assertEqual(result.get(key), original.get(key))
 
     def test_explicit_settings_without_preset(self):
+        self.enable_presets()
         single, multi, _, _ = self.mesh_commands()
         result = self.mesh_prompt(single, "--resolution", "1536", "--atlas", "512")
         self.assertEqual((result["resolution"], result["atlas"]), (1536, 512))
-        self.assertNotIn("quality", result)
-        self.assertNotIn("faces", result)
-        self.server.node_info = {"input": {"required": {"faces": ["INT"]}}}
+        self.assertEqual((result["quality"], result["faces"]), ("high", 30000))
         result = self.mesh_prompt(multi, "--faces", "6000", "--resolution", "512")
         self.assertEqual((result["resolution"], result["faces"]), (512, 6000))
-        self.assertNotIn("quality", result)
+        self.assertEqual(result["quality"], "high")
         self.assertNotIn("atlas", result)
 
     def test_all_quality_presets_match_catalog_and_prompts(self):
@@ -515,10 +528,12 @@ class BridgeTests(unittest.TestCase):
                 engine = cmd[cmd.index("--engine") + 1]
                 constraints = constraints["by_engine"][engine]
             for preset, faces, resolution, atlas in (
-                ("low", 6000, 512, 1024),
-                ("medium", 30000, 1024, 2048),
-                ("high", 120000, 1024, 2048),
-                ("max", 300000, 1536, 4096),
+                ("preview", 6000, 512, 1024),
+                ("low", 6000, 1024, 1024),
+                ("medium", 15000, 1024, 1024),
+                ("high", 30000, 1024, 1024),
+                ("max", 50000, 1024, 2048),
+                ("source", 300000, 1024, 4096),
             ):
                 with self.subTest(cmd=cmd, quality=preset):
                     result = self.mesh_prompt(cmd, "--quality", preset)
@@ -526,24 +541,27 @@ class BridgeTests(unittest.TestCase):
                     if cmd[0] == "trellis":
                         expected["atlas"] = atlas
                     else:
-                        expected["resolution"] = 512 if engine == "trellis" and preset == "low" else 1024
+                        expected["resolution"] = 512 if engine == "trellis" and preset == "preview" else 1024
                         self.assertNotIn("atlas", result)
                         self.assertEqual(result["engine"], engine)
                     self.assertEqual(constraints["quality_defaults"][preset], expected)
                     self.assertEqual({k: result[k] for k in expected}, expected)
                     self.assertEqual(result["quality"], preset)
                     self.assertEqual(result["seed"], 42)
+                    self.assertNotIn("max_size_mb", result)
 
     def test_mesh_overrides_are_independent_and_order_insensitive(self):
         self.enable_presets()
         single, multi, pixal, pixal_multi = self.mesh_commands()
         for cmd, flags, expected in (
-            (single, "--quality max --faces 8000", (8000, 1536, 4096)),
-            (single, "--resolution 512 --quality max", (300000, 512, 4096)),
-            (single, "--quality max --atlas 1024", (300000, 1536, 1024)),
+            (single, "--quality max --faces 8000", (8000, 1024, 2048)),
+            (single, "--resolution 512 --quality source", (300000, 512, 4096)),
+            (single, "--quality max --atlas 1024", (50000, 1024, 1024)),
+            (single, "--faces 30000 --quality source", (30000, 1024, 4096)),
+            (single, "--resolution 1024 --quality preview", (6000, 1024, 1024)),
             (single, "--faces 6000 --atlas 512 --quality high --resolution 1536", (6000, 1536, 512)),
-            (single, "--quality low --faces 6000", (6000, 512, 1024)),
-            (multi, "--quality low --resolution 1024", (6000, 1024, None)),
+            (single, "--quality low --faces 6000", (6000, 1024, 1024)),
+            (multi, "--quality preview --resolution 1024", (6000, 1024, None)),
             (multi, "--faces 7999 --quality max --resolution 512", (7999, 512, None)),
             (pixal, "--quality low --faces 300000", (300000, 1024, None)),
             (pixal_multi, "--faces 1000 --quality max", (1000, 1024, None)),
@@ -593,6 +611,49 @@ class BridgeTests(unittest.TestCase):
             self.call(*cmd)
             self.assertEqual(self.server.prompt["1"]["inputs"]["quality"], "low")
 
+    def test_size_limit_only_sent_when_requested(self):
+        self.enable_presets()
+        for cmd in self.mesh_commands():
+            for value in ("0.000001", "2.375", "9"):
+                with self.subTest(cmd=cmd, value=value):
+                    result = self.mesh_prompt(
+                        cmd, "--max-size-mb", value, "--faces", "39000", "--quality", "source"
+                    )
+                    self.assertEqual(result["max_size_mb"], float(value))
+                    self.assertIs(type(result["max_size_mb"]), float)
+                    self.assertEqual((result["quality"], result["faces"]), ("source", 39000))
+                    self.assertEqual(result["resolution"], 1024)
+                    self.assertEqual(result.get("atlas"), 4096 if cmd[0] == "trellis" else None)
+            no_preset = self.mesh_prompt(cmd, "--max-size-mb", "2.5")
+            self.assertEqual((no_preset["quality"], no_preset["faces"]), ("high", 30000))
+            self.assertEqual(no_preset["max_size_mb"], 2.5)
+
+    def test_invalid_size_limits_never_dial(self):
+        for cmd in self.mesh_commands():
+            for value in ("0", "-1", "0.0000009", "nan", "inf", "-inf", "1e500", "2MB", ""):
+                with self.subTest(cmd=cmd, value=value):
+                    result = self.call(*cmd, "--max-size-mb=" + value, expected=2)
+                    self.assertIn(result["error"]["code"], ("USAGE", "INVALID_INPUT"))
+                    self.assertEqual(result["data"], {"submitted": False})
+        self.assertFalse(self.server.calls)
+
+    def test_unsupported_size_limit_stops_before_upload(self):
+        self.enable_presets()
+        fields = self.server.node_info["input"]["optional"]
+        del fields["max_size_mb"]
+        cmd = self.mesh_commands()[0]
+        self.assertNotIn("max_size_mb", self.mesh_prompt(cmd))
+        for schema in (None, ["INT"], ["FLOAT", {"max": 1}], ["FLOAT", {"min": 4}]):
+            with self.subTest(schema=schema):
+                if schema is not None:
+                    fields["max_size_mb"] = schema
+                self.server.calls.clear()
+                result = self.call(*cmd, "--max-size-mb", "2.5", "--submit-only", expected=3)
+                self.assertEqual(result["error"]["code"], "NODE_INCOMPATIBLE")
+                self.assertEqual(result["error"]["field"], "max_size_mb")
+                self.assertEqual(result["data"], {"submitted": False})
+                self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+
     def test_invalid_face_target_never_dials(self):
         for cmd in self.mesh_commands():
             for flags in (
@@ -629,6 +690,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.invoke("recent")["data"]["attempts"], [])
 
     def test_pixal_single_upload(self):
+        self.enable_presets()
         a = self.root / "art.png"
         a.write_bytes(b"one")
         self.call("multiview", str(a), "--engine", "pixal3d", "--submit-only")
@@ -641,6 +703,7 @@ class BridgeTests(unittest.TestCase):
         )
 
     def test_multiview_uploads(self):
+        self.enable_presets()
         a, b = self.root / "front.png", self.root / "side.webp"
         a.write_bytes(b"one")
         b.write_bytes(b"two")
@@ -809,6 +872,7 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
 
     def test_upload_uses_generated_name(self):
+        self.enable_presets()
         path = self.root / "personal input.png"
         path.write_bytes(CONTENT)
         self.call("trellis", str(path), "--submit-only")

@@ -7,6 +7,8 @@
       "back": "back.png",
       "right": "right.png",
       "engine": "pixal3d",
+      "quality": "high",
+      "faces": 30000,
       "resolution": 1024,
       "fov": 20.0,
       "seed": 42,

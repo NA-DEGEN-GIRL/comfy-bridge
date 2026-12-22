@@ -2,20 +2,20 @@
 
 ## Triangle targets
 
-Starting with CLI 1.3.0, the [quality presets](../README.md#choose-mesh-quality)
-provide defaults for the prompt. The CLI resolves each setting independently
-in descending priority order, from an explicit flag to a preset value to the
-ordinary command default. Flag order has no effect. The prompt includes the
-preset name whenever supplied. Without a preset or an explicit target the
-worker chooses the triangle count.
+Starting with CLI 1.4.0, both mesh commands default to `high`. The CLI sends
+the [quality preset](../README.md#choose-mesh-quality) name and its resolved
+values. Each explicit setting overrides only its own preset value, in any
+flag order. Check old scripts before upgrading because the targets changed.
+Use `--quality source --resolution 1536` for the former single-image `max`.
 
 | Flags for `trellis` | Resolved mesh settings in `Comfy3D_trellis` |
 | --- | --- |
-| `--quality high` | `"quality": "high", "faces": 120000, "resolution": 1024, "atlas": 2048` |
-| `--quality high --faces 6000` | `"quality": "high", "faces": 6000, "resolution": 1024, "atlas": 2048` |
-| `--quality max --resolution 512` | `"quality": "max", "faces": 300000, "resolution": 512, "atlas": 4096` |
-| `--faces 6000` | `"faces": 6000, "resolution": 512, "atlas": 1024` |
-| None | `"resolution": 512, "atlas": 1024` |
+| None | `"quality": "high", "faces": 30000, "resolution": 1024, "atlas": 1024` |
+| `--quality preview` | `"quality": "preview", "faces": 6000, "resolution": 512, "atlas": 1024` |
+| `--faces 6000` | `"quality": "high", "faces": 6000, "resolution": 1024, "atlas": 1024` |
+| `--quality medium --atlas 2048` | `"quality": "medium", "faces": 15000, "resolution": 1024, "atlas": 2048` |
+| `--quality max --resolution 512` | `"quality": "max", "faces": 50000, "resolution": 512, "atlas": 2048` |
+| `--quality source --faces 50000` | `"quality": "source", "faces": 50000, "resolution": 1024, "atlas": 4096` |
 
 In `capabilities`, read `tasks.trellis.constraints.quality_defaults` or
 `tasks.multiview.constraints.by_engine[engine].quality_defaults` by preset
@@ -29,16 +29,15 @@ Compatible workers advertise `faces` as an `INT` in their node input schema
 and accept targets from 1000 through 300000. Presets also require a
 `quality` string or a choice list containing the requested name. Before
 upload the CLI checks the advertised range and any requested preset. It
-reports `NODE_INCOMPATIBLE` on unsupported workers. A worker that supports
-only numeric targets can still accept `--faces`. The worker's `default`
-choice is internal. Omit `--quality` to leave the preset unset.
+reports `NODE_INCOMPATIBLE` on unsupported workers. If the worker exposes
+zero for an automatic resolution or atlas, the CLI still sends the resolved
+numeric setting for each supported field.
 Older workers may advertise both fields but reject a count that differs
 from the preset. Update the worker before using such combinations.
 The CLI never retries a rejected prompt by silently dropping the preset.
 
-The worker applies the target before UV mapping. Single-image TRELLIS.2
-requests with an explicit target use a build supporting native `--faces`.
-The default path keeps its original executable. A change of build can
+The worker applies the triangle target before UV mapping. Single-image
+TRELLIS.2 uses a build supporting native `--faces`. A change of build can
 affect the result even with the same seed.
 
 For workers exposing `info.face_budget`, `target` is the requested or default
@@ -49,6 +48,28 @@ preset record its name in `info.options.quality`. A custom count by itself
 does not identify a preset. When present, `info.workflow_version` is a
 version string and `info.warnings` is a list of strings. Fetch keeps
 the full worker receipt, including these fields.
+
+## Final GLB size limit
+
+Both mesh commands accept `--max-size-mb`. When omitted, the CLI leaves
+`max_size_mb` out of the prompt. When set, the CLI requires a finite number
+of decimal MB equivalent to at least one byte and checks the worker's
+`FLOAT` input and range before upload. Unsupported workers return
+`NODE_INCOMPATIBLE`. The ceiling for `model.glb` in bytes is
+`floor(max_size_mb * 1000000)`. It excludes other files in the job.
+
+The worker first tries lossless optimization, then texture re-encoding
+or downscaling, then topology-checked geometry reduction if needed.
+The size limit can therefore reduce the final atlas or triangle count
+below the requested settings. If the limit is unreachable, the worker
+fails the job with `SIZE_LIMIT_UNREACHABLE` and `info.size_budget.met`
+set to false.
+
+Read `info.size_budget` for `max_size_mb`, `max_bytes`, `original_bytes`,
+`final_bytes`, `original_triangles`, `final_triangles`, `original_atlas`,
+`final_atlas`, `steps` and `met`. Use `info.mesh.triangles`,
+`info.mesh.texture_sizes` and the GLB entry's `files[].bytes` for the
+delivered artifact.
 
 ## Reproducing a mesh job
 

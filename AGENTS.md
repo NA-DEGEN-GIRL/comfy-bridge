@@ -20,17 +20,20 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 
 ## Mesh quality
 
-For `trellis` and `multiview`, `--quality low|medium|high|max` selects 6000,
-30000, 120000 or 300000 triangles and engine-specific resolution and texture
-defaults. Look up `constraints.quality_defaults` for `trellis` or
+For `trellis` and `multiview`, `--quality preview|low|medium|high|max|source`
+selects 6,000, 6,000, 15,000, 30,000, 50,000 or 300,000 triangles.
+Omitting the flag selects `high`. Single-view TRELLIS.2 uses a 512 geometry
+grid on `preview` and 1024 on `low`. Look up `constraints.quality_defaults` for `trellis` or
 `constraints.by_engine[engine].quality_defaults` for `multiview` in the
 offline catalog. See the [preset table](README.md#choose-mesh-quality).
 Explicit `--faces`, `--resolution` and single-view TRELLIS.2 `--atlas`
 override their own settings in any order. The prompt keeps the preset name.
 `multiview` derives its atlas from the resolution. Pixal3D requires 1024.
-Use `--faces N` alone to change only the triangle count from engine defaults.
-Omit both `--quality` and `--faces` to leave the triangle target to the worker. Read
-`info.mesh.triangles` from the receipt before reporting the final count.
+Use `--faces N` alone to change the triangle count while keeping the other
+`high` defaults. Use `--max-size-mb N` only for a final GLB size limit in
+decimal MB. The worker can reduce textures and geometry to fit. Inspect
+`info.size_budget` when present. Read `info.mesh.triangles` and the `model.glb`
+file's `bytes` from the receipt before reporting the final result.
 Keep `info.options.quality`, `info.workflow_version` and `info.warnings`
 when present. Avoid inferring a preset from a numeric target.
 

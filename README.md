@@ -91,28 +91,35 @@ Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/
 
 ## Choose mesh quality
 
-Starting with CLI 1.3.0, `--quality` sets defaults for triangle count,
-generation resolution and texture atlas size. Each explicit flag overrides
-only its own setting. The pairs below show **resolution / atlas** in pixels.
+CLI 1.4.0 uses **`high` by default** for both mesh commands, including when
+only `--faces` is supplied. This changes the defaults and the preset values
+from 1.3.0. Each explicit flag overrides only its own setting. The pairs
+below show **geometry resolution / texture atlas size**.
 
 | Preset | Target triangles | TRELLIS.2 single | TRELLIS.2 multiple | Pixal3D, any view count |
 | --- | ---: | ---: | ---: | ---: |
-| `low` | 6,000 | 512 / 1024 | 512 / 1024 | 1024 / 2048 |
-| `medium` | 30,000 | 1024 / 2048 | 1024 / 2048 | 1024 / 2048 |
-| `high` | 120,000 | 1024 / 2048 | 1024 / 2048 | 1024 / 2048 |
-| `max` | 300,000 | 1536 / 4096 | 1024 / 2048 | 1024 / 2048 |
+| `preview` | 6,000 | 512 / 1024 | 512 / 1024 | 1024 / 2048 |
+| `low` | 6,000 | 1024 / 1024 | 1024 / 2048 | 1024 / 2048 |
+| `medium` | 15,000 | 1024 / 1024 | 1024 / 2048 | 1024 / 2048 |
+| **`high`** | **30,000** | **1024 / 1024** | **1024 / 2048** | **1024 / 2048** |
+| `max` | 50,000 | 1024 / 2048 | 1024 / 2048 | 1024 / 2048 |
+| `source` | 300,000 | 1024 / 4096 | 1024 / 2048 | 1024 / 2048 |
 
 ```sh
-comfy-bridge trellis front.png --quality high --faces 8000 --out ./assets
-comfy-bridge trellis front.png --quality max --resolution 1024 --atlas 2048 --out ./assets
-comfy-bridge multiview front.png --engine pixal3d --faces 8000 --out ./assets
-comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --faces 15000 --out ./assets
+comfy-bridge trellis front.png --faces 39000 --out ./assets
+comfy-bridge trellis front.png --quality source --resolution 1536 --out ./assets
+comfy-bridge trellis front.png --quality max --atlas 1024 --max-size-mb 2.5 --out ./assets
+comfy-bridge multiview front.png --engine pixal3d --quality low --out ./assets
+comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --max-size-mb 3 --out ./assets
 ```
 
-The first example keeps the `high` preset's 1024 resolution and 2048 atlas
-while asking for 8,000 triangles. On `trellis`, use `--resolution` and
-`--atlas` independently. On `multiview`, the worker derives the atlas from
-the resolution. This command has no `--atlas` flag. Pixal3D requires 1024.
+The first example keeps the `high` preset's 1024 resolution and 1024 atlas
+while asking for 39,000 triangles. Single-image `trellis` accepts
+`--resolution` 512, 1024 or 1536 and `--atlas` 512, 1024, 2048 or 4096.
+The atlas sets the size of the baked texture. The engine chooses the internal
+material inference resolution separately. On `multiview`, the worker derives
+the atlas from the resolution. This command has no `--atlas` flag.
+Pixal3D requires 1024.
 
 `--faces` accepts integers from 1,000 through 300,000. The target controls
 simplification before UV unwrapping. Cleanup can change the final count.
@@ -120,13 +127,15 @@ Check `receipt.json` for the preset in `info.options.quality`, the requested
 target in `info.face_budget.target` and the actual count in `info.mesh.triangles`.
 Check `info.workflow_version` and `info.warnings` when comparing runs.
 
-Omitting `--quality` preserves the previous defaults, including when using
-`--faces` alone. Single-image TRELLIS.2 defaults to 512 / 1024 and
-`multiview` defaults to 1024 / 2048. With neither flag, TRELLIS.2 targets
-150,000 triangles at resolution 512 and 300,000 at 1024 or 1536.
-Pixal3D targets 120,000. Older workers can reject custom counts combined
-with a preset. Check the worker's
-[triangle target support](docs/protocol.md#triangle-targets).
+Use `--max-size-mb` to set a final `model.glb` size limit for either mesh
+command. One decimal MB equals 1,000,000 bytes. The value must be finite and
+at least 0.000001 MB. Omitting the flag leaves file size unconstrained.
+The worker tries lossless optimization first, then texture compression and
+resizing, then geometry reduction with topology checks. A successful result
+may have fewer triangles or smaller textures than requested. Inspect
+`info.size_budget`, `info.mesh` and the size of `model.glb` in `files`.
+An unreachable limit fails the job. See the
+[worker protocol and migration notes](docs/protocol.md#triangle-targets).
 
 ## Compare results locally
 

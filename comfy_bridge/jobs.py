@@ -10,7 +10,7 @@ from . import JOB_ID, BridgeError, check_id
 from .artifacts import fetch
 from .config import user_dir
 from .transport import NETWORK_ERRORS
-from .workflows import TASKS, check_face_support, validate
+from .workflows import TASKS, check_face_support, check_size_support, validate
 
 
 def journal():
@@ -220,6 +220,8 @@ def submit(client, args, inputs, rid):
     node = client.prepare(args.cmd, args.gpu_wait)
     if "faces" in params:
         check_face_support(node, params["faces"], params.get("quality"))
+    if "max_size_mb" in params:
+        check_size_support(node, params["max_size_mb"])
     for field, upload in uploads.items():
         params[field] = client.upload(upload)
     record(rid, args.cmd)

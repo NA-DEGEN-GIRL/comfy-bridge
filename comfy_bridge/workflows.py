@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import re
 from pathlib import Path
 
@@ -17,17 +18,20 @@ IMAGE = {"type": "source", "extensions": [".png", ".webp", ".jpg", ".jpeg"]}
 MOTION = {"type": "job_id", "job_types": ["kimodo", "gemx", "transition"]}
 PART = {"type": "text", "default": "", "max_chars": 64}
 TRELLIS_PRESETS = {
-    "low": {"faces": 6000, "resolution": 512, "atlas": 1024},
-    "medium": {"faces": 30000, "resolution": 1024, "atlas": 2048},
-    "high": {"faces": 120000, "resolution": 1024, "atlas": 2048},
-    "max": {"faces": 300000, "resolution": 1536, "atlas": 4096},
+    "preview": {"faces": 6000, "resolution": 512, "atlas": 1024},
+    "low": {"faces": 6000, "resolution": 1024, "atlas": 1024},
+    "medium": {"faces": 15000, "resolution": 1024, "atlas": 1024},
+    "high": {"faces": 30000, "resolution": 1024, "atlas": 1024},
+    "max": {"faces": 50000, "resolution": 1024, "atlas": 2048},
+    "source": {"faces": 300000, "resolution": 1024, "atlas": 4096},
 }
+DEFAULT_QUALITY = "high"
 FACE_PRESETS = {name: values["faces"] for name, values in TRELLIS_PRESETS.items()}
 FACE_INPUTS = {
     "quality": {
         "type": "text",
         "choices": list(FACE_PRESETS),
-        "default": None,
+        "default": DEFAULT_QUALITY,
         "target_faces": FACE_PRESETS,
         "help": "Quality preset with triangle targets ("
         + ", ".join(f"{k}={v}" for k, v in FACE_PRESETS.items())
@@ -37,22 +41,30 @@ FACE_INPUTS = {
         "type": "int",
         "min": 1000,
         "max": 300000,
-        "default": None,
+        "default": FACE_PRESETS[DEFAULT_QUALITY],
         "help": "Override only the triangle target",
+    },
+    "max_size_mb": {
+        "type": "float",
+        "min": 0.000001,
+        "default": None,
+        "bytes_per_unit": 1000000,
+        "help": "Optional final GLB limit in decimal MB (1 MB = 1,000,000 bytes). "
+        "The worker may reduce textures and then geometry to meet the limit.",
     },
 }
 FACE_RULE = (
     "Explicit flags override individual preset values. The preset name is preserved. "
-    "Omit both --quality and --faces to keep worker triangle defaults. The actual count may differ."
+    "Omitting --quality selects high. The final count may differ from the target."
 )
-TRELLIS_DEFAULTS = {"512": 150000, "1024": 300000, "1536": 300000}
+TRELLIS_DEFAULTS = {str(r): FACE_PRESETS[DEFAULT_QUALITY] for r in (512, 1024, 1536)}
 TASKS = {
     "trellis": {
         "model": "TRELLIS.2",
         "output": "textured GLB",
         "inputs": {
             "source": IMAGE,
-            "resolution": {"type": "int", "choices": [512, 1024, 1536], "default": 512},
+            "resolution": {"type": "int", "choices": [512, 1024, 1536], "default": 1024},
             "atlas": {
                 "type": "int",
                 "choices": [512, 1024, 2048, 4096],
@@ -70,7 +82,7 @@ TASKS = {
             "Preset resolution/atlas pairs are " + ", ".join(
                 f"{name}={p['resolution']}/{p['atlas']}" for name, p in TRELLIS_PRESETS.items()
             ) + ".",
-            "Without a target TRELLIS.2 uses 150000 triangles at 512 and 300000 at 1024 or 1536.",
+            "Use --resolution 1536 for an explicit high-resolution geometry experiment.",
         ],
     },
     "multiview": {
@@ -108,7 +120,7 @@ TASKS = {
                         for name, faces in FACE_PRESETS.items()
                     },
                     "atlas_by_resolution": {"1024": 2048},
-                    "default_faces_by_resolution": {"1024": 120000},
+                    "default_faces_by_resolution": {"1024": FACE_PRESETS[DEFAULT_QUALITY]},
                     "views": [1, 2, 3, 4],
                     "single_image": "Dedicated checkpoint, alpha or BiRefNet, centered crop",
                 },
@@ -130,8 +142,7 @@ TASKS = {
         },
         "rules": [
             FACE_RULE,
-            "TRELLIS.2 presets use 512 for low and 1024 for medium, high and max.",
-            "Without a target TRELLIS.2 uses 150000 triangles at 512 and 300000 at 1024. Pixal3D uses 120000.",
+            "TRELLIS.2 presets use 512 for preview and 1024 for all others.",
             "For Pixal3D, front alone selects its single-image checkpoint. A rectangular image is accepted.",
             "For multiple views supply front plus one or more of left/back/right, at 90-degree intervals.",
             "Use the trellis command for a single TRELLIS.2 image.",
@@ -295,8 +306,8 @@ def add_inputs(parser, task):
         flag = "default" in spec or "required_flag" in spec
         if "default" in spec:
             kwargs["default"] = spec["default"]
-        if task in ("trellis", "multiview") and name in ("resolution", "atlas"):
-            # An explicit value may equal the legacy default and must still win.
+        if task in ("trellis", "multiview") and name in ("resolution", "atlas", "faces"):
+            # Keep omitted fields distinct from an explicit value equal to the high default.
             kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
             kwargs["default"] = None
@@ -309,7 +320,9 @@ def add_inputs(parser, task):
         else:
             kwargs["type"] = {"int": int, "float": float}.get(spec["type"], str)
         if "min" in spec:
-            kwargs["help"] = f"{spec['min']} to {spec['max']}"
+            kwargs["help"] = (
+                f"{spec['min']} to {spec['max']}" if "max" in spec else f"Minimum {spec['min']:f}"
+            )
         if "help" in spec:
             kwargs["help"] = (spec["help"] + " " + kwargs.get("help", "")).strip()
         if "extensions" in spec:
@@ -323,7 +336,7 @@ def add_inputs(parser, task):
             default = repr(spec["default"])
             if task == "transition" and name in ("seed", "seconds", "prompt"):
                 default += " for Kimodo only"
-            if task in ("trellis", "multiview") and name in ("resolution", "atlas"):
+            if task in ("trellis", "multiview") and name in ("resolution", "atlas", "faces"):
                 default += " without --quality"
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
@@ -362,7 +375,7 @@ def check_face_support(node, target, quality=None):
         raise BridgeError(
             "NODE_INCOMPATIBLE",
             f"The worker does not advertise support for a target of {target} triangles. "
-            "Update the worker or omit --quality and --faces to use its default.",
+            "Update the worker to support the selected triangle target.",
             field="faces",
             exit_code=3,
         )
@@ -375,11 +388,28 @@ def check_face_support(node, target, quality=None):
     raise BridgeError(
         "NODE_INCOMPATIBLE",
         f"The worker does not advertise the {quality} preset. "
-        f"Update the worker or omit --quality and use --faces {target}. "
-        "Set the desired resolution and any supported atlas explicitly.",
+        "Update the worker to support the selected preset.",
         field="quality",
         exit_code=3,
     )
+
+
+def check_size_support(node, limit):
+    """A hard limit must never be silently ignored by an older worker."""
+    kind, bounds = _node_input(node, "max_size_mb")
+    lo, hi = bounds.get("min", limit), bounds.get("max", limit)
+    if not (
+        kind == "FLOAT"
+        and type(lo) in (int, float)
+        and type(hi) in (int, float)
+        and lo <= limit <= hi
+    ):
+        raise BridgeError(
+            "NODE_INCOMPATIBLE",
+            f"The worker does not advertise support for a {limit:g} MB GLB limit.",
+            field="max_size_mb",
+            exit_code=3,
+        )
 
 
 def parts_file(name):
@@ -452,7 +482,10 @@ def validate(args):
                     next_command="comfy-bridge transition --help",
                     field=key,
                 )
-        if "min" in spec and not spec["min"] <= value <= spec["max"]:
+        if key == "max_size_mb":
+            if not math.isfinite(value) or value < spec["min"]:
+                invalid("--max-size-mb requires a finite decimal MB limit of at least one byte.", key)
+        elif "min" in spec and not spec["min"] <= value <= spec["max"]:
             invalid(f"{key} must be from {spec['min']} to {spec['max']}.", key)
         if (
             "max_chars" in spec
