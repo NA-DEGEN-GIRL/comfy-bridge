@@ -228,8 +228,37 @@ class BridgeTests(unittest.TestCase):
             ["segment", RID, "--parts", str(self.root / "missing.json")],
             ["kimodo", "x", "--request-id", "hello"],
         ):
-            self.call(*args, expected=2)
+            result = self.call(*args, expected=2)
+            if args[0] in TASKS:
+                self.assertEqual(result["data"], {"submitted": False})
+            else:
+                self.assertIsNone(result["data"])
         self.assertFalse(self.server.calls)
+
+    def test_failure_before_prompt_reports_no_submission(self):
+        request = ["kimodo", "walk", "--request-id", RID]
+        self.assertEqual(self.invoke(*request, expected=2)["data"], {"submitted": False})
+        for method, cause, code in (
+            ("health", BridgeError("CONNECTION_FAILED", "offline", exit_code=3), 3),
+            ("prepare", KeyboardInterrupt(), 130),
+            ("upload", BridgeError("CONNECTION_FAILED", "upload interrupted", exit_code=3), 3),
+        ):
+            with self.subTest(method=method), patch.object(Client, method, side_effect=cause):
+                cmd = self.mesh_commands()[0] if method == "upload" else request
+                self.assertEqual(self.call(*cmd, expected=code)["data"], {"submitted": False})
+        with patch("comfy_bridge.jobs.record", side_effect=OSError):
+            self.assertEqual(self.call(*request, expected=5)["data"], {"submitted": False})
+        self.assertFalse(any(path == "prompt" for _, path, _ in self.server.calls))
+        self.assertEqual(self.invoke("recent")["data"]["attempts"], [])
+
+    def test_unknown_prompt_error_keeps_recovery_id(self):
+        for cause in (KeyboardInterrupt(), OSError(), ValueError(), TypeError()):
+            with self.subTest(cause=cause), patch.object(Client, "submit", side_effect=cause) as post:
+                failure = self.call("kimodo", "walk", "--request-id", RID, expected=4)
+                post.assert_called_once()
+                self.assertEqual(failure["data"], {"id": RID})
+                self.assertEqual(failure["error"]["code"], "SUBMISSION_UNKNOWN")
+                self.assertFalse(failure["error"]["retryable"])
 
     def test_gateway_mismatch_before_side_effects(self):
         self.server.health = {"service": "wrong", "backend": True, "idle_seconds": 30}
@@ -239,6 +268,12 @@ class BridgeTests(unittest.TestCase):
 
     def test_passive_lookup_download_and_cache(self):
         self.server.job = receipt()
+        self.server.job["info"] = {
+            "workflow_version": "fixture-v1",
+            "options": {"quality": "low", "faces": 6000},
+            "warnings": ["Example warning"],
+        }
+        self.server.job["task"] = "trellis"
         self.call("doctor")
         self.call("status", RID)
         for _ in range(2):
@@ -264,11 +299,23 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["data"]["id"], RID)
         self.assertEqual(self.server.prompt["1"]["inputs"]["request_id"], RID)
         self.assertEqual(self.invoke("recent")["data"]["attempts"][0]["id"], RID)
-        self.assertEqual(self.call(*args, expected=4)["error"]["code"], "JOB_EXISTS")
+        duplicate = self.call(*args, expected=4)
+        self.assertEqual(duplicate["error"]["code"], "JOB_EXISTS")
+        self.assertEqual(duplicate["data"], {"id": RID, "submitted": False})
+        self.assertEqual(duplicate["error"]["next_command"], "comfy-bridge status " + RID)
         self.assertEqual(
             [path for _, path, wake in self.server.calls if wake], ["system_stats"]
         )
         self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
+
+    def test_duplicate_reported_by_prompt_keeps_recovery_id(self):
+        with patch.object(
+            Client, "submit", side_effect=BridgeError("JOB_EXISTS", "duplicate", exit_code=4)
+        ) as post:
+            failure = self.call("kimodo", "walk", "--request-id", RID, expected=4)
+        post.assert_called_once()
+        self.assertEqual(failure["data"], {"id": RID})
+        self.assertEqual(failure["error"]["next_command"], "comfy-bridge status " + RID)
 
     def test_explicit_same_id_after_verified_missing(self):
         args = ["kimodo", "walk", "--request-id", RID, "--submit-only"]
@@ -351,6 +398,7 @@ class BridgeTests(unittest.TestCase):
         self.server.disconnect = True
         result = self.call("kimodo", "walk", "--request-id", RID, expected=4)
         self.assertEqual(result["error"]["code"], "SUBMISSION_UNKNOWN")
+        self.assertEqual(result["data"], {"id": RID})
         self.assertFalse(result["error"]["retryable"])
         self.assertIn(RID, result["error"]["next_command"])
         self.assertEqual(self.call("status", RID)["data"]["status"], "completed")
@@ -359,6 +407,7 @@ class BridgeTests(unittest.TestCase):
         self.server.busy = True
         result = self.call("kimodo", "walk", expected=3)
         self.assertEqual(result["error"]["code"], "GPU_BUSY")
+        self.assertEqual(result["data"], {"submitted": False})
         self.assertTrue(result["error"]["retryable"])
         self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
 
@@ -376,7 +425,7 @@ class BridgeTests(unittest.TestCase):
                 self.assertIsNone(inputs[key]["default"])
             self.assertEqual(inputs["quality"]["choices"], list(presets))
             self.assertEqual(inputs["quality"]["target_faces"], presets)
-            self.assertTrue(inputs["quality"]["client_only"])
+            self.assertNotIn("client_only", inputs["quality"])
             self.assertEqual(inputs["faces"]["type"], "int")
             self.assertEqual((inputs["faces"]["min"], inputs["faces"]["max"]), (1000, 300000))
             self.assertIn(["quality", "faces"], task["constraints"]["mutually_exclusive"])
@@ -411,7 +460,7 @@ class BridgeTests(unittest.TestCase):
             ["multiview", str(front), "--engine", "pixal3d", "--back", str(back)],
         ]
 
-    def test_face_target_wires_only_an_integer_and_preserves_legacy_prompts(self):
+    def test_presets_send_quality_and_faces_without_changing_other_options(self):
         for cmd, preset, target, custom in zip(
             self.mesh_commands(),
             ("low", "medium", "high", "max"),
@@ -429,19 +478,52 @@ class BridgeTests(unittest.TestCase):
                     ("--faces", str(custom), custom, "required"),
                 ):
                     field = ["INT", {"min": 1000, "max": 300000}]
-                    self.server.node_info = {"input": {section: {"faces": field}}}
+                    fields = {"faces": field}
+                    if flag == "--quality":
+                        fields["quality"] = [
+                            ["default", "low", "medium", "high", "max"],
+                            {"default": "default"},
+                        ]
+                    self.server.node_info = {"input": {section: fields}}
                     self.call(*cmd, flag, value, "--submit-only")
                     result = self.server.prompt["1"]["inputs"]
-                    self.assertEqual(set(result), set(original) | {"faces"})
+                    self.assertEqual(set(result), set(original) | set(fields))
+                    if flag == "--quality":
+                        self.assertEqual(result["quality"], preset)
                     self.assertIs(type(result["faces"]), int)
                     self.assertEqual(result["faces"], expected)
                     for key in ("resolution", "atlas", "engine", "fov", "seed"):
                         self.assertEqual(result.get(key), original.get(key))
 
+    def test_quality_schema_before_upload(self):
+        cmd = [*self.mesh_commands()[0], "--quality", "low", "--submit-only"]
+        for schema in (
+            None, ["INT"], [["medium", "high"]], ["COMBO", {}],
+            ["COMBO", {"options": "STRING"}],
+        ):
+            with self.subTest(schema=schema):
+                self.server.calls.clear()
+                fields = {"faces": ["INT"]}
+                if schema is not None:
+                    fields["quality"] = schema
+                self.server.node_info = {"input": {"optional": fields}}
+                failure = self.call(*cmd, expected=3)
+                self.assertEqual(failure["error"]["code"], "NODE_INCOMPATIBLE")
+                self.assertEqual(failure["error"]["field"], "quality")
+                self.assertEqual(failure["data"], {"submitted": False})
+                self.assertTrue(all(m == "GET" for m, _, _ in self.server.calls))
+        for schema in (["STRING"], [["default", "low"]], ["COMBO", {"options": ["low"]}]):
+            self.server.node_info = {
+                "input": {"optional": {"faces": ["INT"]}, "required": {"quality": schema}}
+            }
+            self.call(*cmd)
+            self.assertEqual(self.server.prompt["1"]["inputs"]["quality"], "low")
+
     def test_invalid_face_target_never_dials(self):
         for cmd in self.mesh_commands():
             for flags in (
                 ["--quality", "low", "--faces", "6000"],
+                ["--quality", "default"],
                 ["--quality", "ultra"],
                 ["--faces", "999"],
                 ["--faces", "300001"],
@@ -450,8 +532,9 @@ class BridgeTests(unittest.TestCase):
                 ["--faces", "1e5"],
             ):
                 with self.subTest(cmd=cmd, flags=flags):
-                    error = self.call(*cmd, *flags, expected=2)["error"]
-                    self.assertIn(error["code"], ("USAGE", "INVALID_INPUT"))
+                    result = self.call(*cmd, *flags, expected=2)
+                    self.assertIn(result["error"]["code"], ("USAGE", "INVALID_INPUT"))
+                    self.assertEqual(result["data"], {"submitted": False})
         self.assertFalse(self.server.calls)
 
     def test_unsupported_face_target_stops_before_upload(self):

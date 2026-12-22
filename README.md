@@ -82,6 +82,11 @@ Pick points on the selected view. Supply 1–32 named parts in a UTF-8 JSON arra
 
 The command catalog is offline. Only task submission wakes a sleeping backend. The gateway owns GPU selection, locking and idle shutdown. Change hardware using the existing server administration tools when idle. The bridge never chooses another GPU on a busy response.
 
+When a task fails, `data.submitted: false` means this invocation stopped
+before posting the prompt. A value of `true` means the gateway accepted the
+task. Recover it by ID. An absent flag can mean the answer was lost.
+Always check the ID on `SUBMISSION_UNKNOWN` or `JOB_EXISTS` before resubmitting.
+
 Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the eight worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
 
 ## Choose a triangle target
@@ -101,6 +106,11 @@ comfy-bridge trellis front.png --resolution 1024 --quality low --out ./assets
 comfy-bridge multiview front.png --engine pixal3d --faces 8000 --out ./assets
 comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --out ./assets
 ```
+
+`--quality low` sends the preset name and a target of 6,000 triangles.
+`--faces 6000` sends only the numeric target. Compatible workers preserve
+the preset in `receipt.json` under `info.options.quality`. Check
+`info.workflow_version` and `info.warnings` when comparing runs.
 
 `--faces` accepts integers from 1,000 through 300,000. The target controls
 simplification before UV unwrapping. Generation resolution and texture size

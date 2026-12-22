@@ -154,13 +154,13 @@ def run(args):
 
 
 def main(argv=None):
-    command = None
+    # Preserve the selected subcommand if parsing its arguments fails.
+    args = argparse.Namespace()
     viewer = None
     try:
-        args = parser().parse_args(argv)
-        command = args.cmd
+        parser().parse_args(argv, namespace=args)
         data = run(args)
-        if command == "gallery" and not isinstance(data, dict):
+        if args.cmd == "gallery" and not isinstance(data, dict):
             viewer = data
             data = {
                 "url": "http://127.0.0.1:" + str(viewer.server_port) + "/",
@@ -179,6 +179,7 @@ def main(argv=None):
         )
     except (ValueError, KeyError, TypeError, RecursionError):
         error = BridgeError("PROTOCOL_ERROR", "Invalid response or data.", exit_code=3)
+    command = getattr(args, "cmd", None)
     if error:
         if error.code == "INVALID_INPUT" and not error.next_command:
             error.next_command = (
@@ -186,9 +187,12 @@ def main(argv=None):
                 if command
                 else "comfy-bridge capabilities"
             )
-        data = {"id": error.job_id} if error.job_id else None
-        if data and error.submitted is not None:
+        if command in TASKS and not getattr(args, "prompt_attempted", False):
+            error.submitted = False
+        data = {"id": error.job_id} if error.job_id else {}
+        if error.submitted is not None:
             data["submitted"] = error.submitted
+        data = data or None
     envelope = {
         "schema_version": 1,
         "ok": not error,

@@ -7,7 +7,7 @@ Call `comfy-bridge` on PATH from the project that owns the input files. Both cli
 3. Prefer `--submit-only` for long work. Store `data.id` with the caller's task state. To correlate a request across a crash, generate a unique 32-character lowercase hexadecimal ID in advance and pass it with `--request-id`.
 4. Use `comfy-bridge status ID` to inspect `data.status`. A successful query can report a failed job. Prefer `status ID --wait 60` over repeatedly starting the CLI. `comfy-bridge fetch ID --out DIR` waits and downloads on the same connection. A second client can fetch by ID even without a local journal.
 5. Read `data.folder` and `data.files` after a successful fetch. Keep `receipt.json`. Pass the verified local GLB or BVH to the caller's Blender workflow. Review geometry, rigging, coordinate conventions and animation before treating an asset as final.
-6. If a submission response is lost, check `comfy-bridge recent` on the submitting client and query the ID. Never automatically submit a second job after an uncertain response. On a wait timeout or download error, recover with the same ID. See [recovery](docs/protocol.md).
+6. A task failure with `data.submitted: false` stopped before this invocation posted a prompt. A value of `true` means the task was accepted, so recover with the same ID. Never treat an absent flag as `false`. On `JOB_EXISTS` or `SUBMISSION_UNKNOWN`, query the ID before taking further action. If a response is lost, check `comfy-bridge recent` on the submitting client. Never automatically submit a second job after an uncertain response. See [recovery](docs/protocol.md).
 
 Uploads use paths on the calling machine. Results are saved on the machine that runs fetch. Use absolute paths when working directories may change. Store run state privately outside the checkout. Do not forward private config or SSH diagnostics to another model.
 
@@ -23,8 +23,11 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 For `trellis` and `multiview`, pass `--faces N` for a requested triangle count
 or use `--quality low|medium|high|max` for 6000, 30000, 120000 or 300000
 triangles respectively. Omit both flags to keep engine defaults. These
-choices leave generation resolution and texture settings alone. Read
+choices leave generation resolution and texture settings alone. A preset
+sends both its name and target. A custom count sends only `faces`. Read
 `info.mesh.triangles` from the receipt before reporting the final count.
+Keep `info.options.quality`, `info.workflow_version` and `info.warnings`
+when present. Avoid inferring a preset from a numeric target.
 
 ## Maintaining the client
 

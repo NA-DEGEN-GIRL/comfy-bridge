@@ -2,14 +2,24 @@
 
 ## Triangle targets
 
-The CLI resolves `quality` to an integer using the offline catalog's
-`inputs.quality.target_faces`. It sends a single `faces` input to
-`Comfy3D_trellis` or `Comfy3D_multiview` for explicit targets. With both flags
-omitted, neither field appears in the request.
+For `Comfy3D_trellis` and `Comfy3D_multiview`, the CLI resolves a preset via
+the offline catalog's `inputs.quality.target_faces`. The two CLI flags are
+mutually exclusive. The prompt retains the distinction between a preset
+and a custom triangle target even when their counts match.
+
+| CLI flags | Fields added to the node inputs |
+| --- | --- |
+| `--quality low` | `"quality": "low", "faces": 6000` |
+| `--faces 6000` | `"faces": 6000` |
+| Neither | Neither field |
 
 Compatible workers advertise `faces` as an `INT` in their node input schema
-and accept targets from 1000 through 300000. The CLI checks the advertised
-range before upload and reports `NODE_INCOMPATIBLE` on unsupported workers.
+and accept targets from 1000 through 300000. Presets also require a
+`quality` string or a choice list containing the requested name. Before
+upload the CLI checks the advertised range and any requested preset. It
+reports `NODE_INCOMPATIBLE` on unsupported workers. A worker that supports
+only numeric targets can still accept `--faces`. The worker's `default`
+choice is internal. Omit `--quality` to leave the preset unset.
 The worker applies the target before UV mapping. Single-image TRELLIS.2
 requests with an explicit target use a build supporting native `--faces`.
 The default path keeps its original executable. A change of build can
@@ -18,7 +28,33 @@ affect the result even with the same seed.
 For workers exposing `info.face_budget`, `target` is the requested or default
 triangle count, `actual` is the measured count after cleanup, and `explicit`
 records whether the client supplied a target. `info.mesh.triangles` also
-reports the measured count on older workers.
+reports the measured count on older workers. Workers that retain the
+preset record its name in `info.options.quality`. A custom count by itself
+does not identify a preset. When present, `info.workflow_version` is a
+version string and `info.warnings` is a list of strings. Fetch keeps
+the full worker receipt, including these fields.
+
+## Reproducing a mesh job
+
+Keep `info.workflow_version` alongside the engine, options and source
+hashes. This identifies the worker implementation independently of the
+client revision. For a preset, check both `info.options.quality` and
+`info.face_budget.target`. The current presets set the triangle budget
+only. Read the actual texture sizes from `info.mesh.texture_sizes`.
+
+Workers with CPU foreground preparation return a `conditioned-front.png`
+for single-image Pixal3D and TRELLIS.2. The Pixal3D input is a cropped RGB
+image. TRELLIS.2 receives an RGBA cutout before its own framing step. For
+multi-view TRELLIS.2, each view has a separate cutout. Multi-view Pixal3D
+uses the supplied alpha directly. Compare `info.conditioning.views.front.sha256`
+within the same engine and `mask_sha256` for the eight-bit foreground mask
+when present. Equal input hashes do not guarantee identical GPU inference.
+
+At 6,000 triangles or below the worker warns about thin surfaces even if
+the mesh has no open boundary edges. A separate warning reports topology
+issues. Inspect the mesh and its openings before deciding to fill holes.
+When available, `info.face_budget.pre_decimation_triangles` and
+`retained_fraction` quantify the reduction from the dense surface.
 
 ## JSON interface
 
@@ -39,7 +75,19 @@ On failure, `error` contains `code`, `message`, `retryable` and `next_command`. 
 | 5 | Local I/O, unsafe path, conflict or integrity error | Keep existing files and retry fetch into a suitable location |
 | 130 | Interrupted client | Consult the recorded job ID and status |
 
-`retryable` applies to the current operation. After a task is accepted, a wait or download failure sets `data.submitted` to true, keeps the ID and disables replay of the task. Use `fetch` with that ID. `--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 600 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
+`retryable` applies to the current operation. For a failed task command,
+inspect `data.submitted` separately.
+
+| Value | Meaning and recovery |
+| --- | --- |
+| `false` | This invocation stopped before `POST /api/prompt`. A file upload may have occurred. Correct the reported problem. An earlier job with the same ID may still exist, so follow any ID recovery instructions. |
+| `true` | The gateway accepted the task and waiting or fetching failed. Recover with `fetch` and the returned ID. The CLI disables submission retries. |
+| Absent | No such assurance. For `SUBMISSION_UNKNOWN` or `JOB_EXISTS`, query the ID before considering another submission. Never default a missing field to `false`. |
+
+Passive commands such as `status` and `fetch` omit this flag. A parser error
+before a task is identified also omits it.
+
+`--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 600 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
 
 For a passive poll on one connection, call `status ID --wait SECONDS`. This returns the latest known state, including `queued`, `running` or `failed`, without downloading anything. The default is one immediate lookup. After a timeout, use the same ID. To wait for files, a single `fetch ID` also holds its connection across polls.
 

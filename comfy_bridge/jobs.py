@@ -219,11 +219,12 @@ def submit(client, args, inputs, rid):
                     )
     node = client.prepare(args.cmd, args.gpu_wait)
     if "faces" in params:
-        check_face_support(node, params["faces"])
+        check_face_support(node, params["faces"], params.get("quality"))
     for field, upload in uploads.items():
         params[field] = client.upload(upload)
     record(rid, args.cmd)
     # No automatic retry from here. A lost HTTP response is not a rejection.
+    args.prompt_attempted = True
     try:
         return client.submit(args.cmd, params, rid)
     except BridgeError as exc:
@@ -233,7 +234,7 @@ def submit(client, args, inputs, rid):
                 exc.next_command = "comfy-bridge status " + rid
             raise
         raise unknown(rid) from None
-    except (*NETWORK_ERRORS, KeyboardInterrupt):
+    except (*NETWORK_ERRORS, KeyboardInterrupt, ValueError, KeyError, TypeError, RecursionError):
         raise unknown(rid) from None
 
 

@@ -23,7 +23,6 @@ FACE_INPUTS = {
         "choices": list(FACE_PRESETS),
         "default": None,
         "target_faces": FACE_PRESETS,
-        "client_only": True,
         "help": "Target triangles by preset ("
         + ", ".join(f"{k}={v}" for k, v in FACE_PRESETS.items())
         + ").",
@@ -38,7 +37,8 @@ FACE_INPUTS = {
 }
 FACE_RULE = (
     "Use either --quality or --faces for a triangle target. The actual count may differ. "
-    "The client sends only faces when either option is set. Omit both to keep worker defaults."
+    "A preset sends its name and face target. --faces sends only the number. "
+    "Omit both to keep worker defaults."
 )
 TRELLIS_DEFAULTS = {"512": 150000, "1024": 300000, "1536": 300000}
 TASKS = {
@@ -315,27 +315,49 @@ def invalid(message, field=None):
     raise BridgeError("INVALID_INPUT", message, field=field)
 
 
-def check_face_support(node, target):
-    """Fail closed before uploads when an older node would ignore the target."""
+def _node_input(node, name):
     inputs = node.get("input") if isinstance(node, dict) else None
     if isinstance(inputs, dict):
         for section in ("optional", "required"):
             fields = inputs.get(section)
-            if not isinstance(fields, dict) or "faces" not in fields:
-                continue
-            field = fields["faces"]
-            if not isinstance(field, list) or not field or field[0] != "INT":
+            if isinstance(fields, dict) and name in fields:
+                field = fields[name]
+                if isinstance(field, list) and field:
+                    options = field[1] if len(field) > 1 else {}
+                    if isinstance(options, dict):
+                        return field[0], options
                 break
-            bounds = field[1] if len(field) > 1 else {}
-            if isinstance(bounds, dict):
-                lo, hi = bounds.get("min", target), bounds.get("max", target)
-                if type(lo) in (int, float) and type(hi) in (int, float) and lo <= target <= hi:
-                    return
+    return None, {}
+
+
+def check_face_support(node, target, quality=None):
+    """Reject unsupported targets or presets before uploading any files."""
+    kind, bounds = _node_input(node, "faces")
+    lo, hi = bounds.get("min", target), bounds.get("max", target)
+    if not (
+        kind == "INT"
+        and type(lo) in (int, float)
+        and type(hi) in (int, float)
+        and lo <= target <= hi
+    ):
+        raise BridgeError(
+            "NODE_INCOMPATIBLE",
+            f"The worker does not advertise support for a target of {target} triangles. "
+            "Update the worker or omit --quality and --faces to use its default.",
+            field="faces",
+            exit_code=3,
+        )
+    if quality is None:
+        return
+    kind, options = _node_input(node, "quality")
+    choices = options.get("options") if kind == "COMBO" else kind
+    if kind == "STRING" or (isinstance(choices, list) and quality in choices):
+        return
     raise BridgeError(
         "NODE_INCOMPATIBLE",
-        f"The worker does not advertise support for a target of {target} triangles. "
-        "Update the worker or omit --quality and --faces to use its default.",
-        field="faces",
+        f"The worker does not advertise the {quality} preset. "
+        f"Update the worker or use --faces {target} for the numeric target.",
+        field="quality",
         exit_code=3,
     )
 
@@ -395,7 +417,6 @@ def validate(args):
                 continue
             if key == "quality":
                 params["faces"] = FACE_PRESETS[value]
-                continue
         if args.cmd == "transition" and key in ("seed", "seconds", "prompt"):
             if value is None:
                 value = spec["default"]
