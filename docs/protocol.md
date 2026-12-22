@@ -2,16 +2,28 @@
 
 ## Triangle targets
 
-For `Comfy3D_trellis` and `Comfy3D_multiview`, the CLI resolves a preset via
-the offline catalog's `inputs.quality.target_faces`. The two CLI flags are
-mutually exclusive. The prompt retains the distinction between a preset
-and a custom triangle target even when their counts match.
+Starting with CLI 1.3.0, the [quality presets](../README.md#choose-mesh-quality)
+provide defaults for the prompt. The CLI resolves each setting independently
+in descending priority order, from an explicit flag to a preset value to the
+ordinary command default. Flag order has no effect. The prompt includes the
+preset name whenever supplied. Without a preset or an explicit target the
+worker chooses the triangle count.
 
-| CLI flags | Fields added to the node inputs |
+| Flags for `trellis` | Resolved mesh settings in `Comfy3D_trellis` |
 | --- | --- |
-| `--quality low` | `"quality": "low", "faces": 6000` |
-| `--faces 6000` | `"faces": 6000` |
-| Neither | Neither field |
+| `--quality high` | `"quality": "high", "faces": 120000, "resolution": 1024, "atlas": 2048` |
+| `--quality high --faces 6000` | `"quality": "high", "faces": 6000, "resolution": 1024, "atlas": 2048` |
+| `--quality max --resolution 512` | `"quality": "max", "faces": 300000, "resolution": 512, "atlas": 4096` |
+| `--faces 6000` | `"faces": 6000, "resolution": 512, "atlas": 1024` |
+| None | `"resolution": 512, "atlas": 1024` |
+
+In `capabilities`, read `tasks.trellis.constraints.quality_defaults` or
+`tasks.multiview.constraints.by_engine[engine].quality_defaults` by preset
+name. Both tasks still expose `inputs.quality.target_faces` for triangle
+targets. `Comfy3D_multiview` receives the resolved `resolution` and derives
+the atlas on the worker. See `atlas_by_resolution` under the selected engine.
+Pixal3D always uses 1024 with a 2048 atlas. Multi-view TRELLIS.2 uses 512
+with a 1024 atlas or 1024 with a 2048 atlas.
 
 Compatible workers advertise `faces` as an `INT` in their node input schema
 and accept targets from 1000 through 300000. Presets also require a
@@ -20,6 +32,10 @@ upload the CLI checks the advertised range and any requested preset. It
 reports `NODE_INCOMPATIBLE` on unsupported workers. A worker that supports
 only numeric targets can still accept `--faces`. The worker's `default`
 choice is internal. Omit `--quality` to leave the preset unset.
+Older workers may advertise both fields but reject a count that differs
+from the preset. Update the worker before using such combinations.
+The CLI never retries a rejected prompt by silently dropping the preset.
+
 The worker applies the target before UV mapping. Single-image TRELLIS.2
 requests with an explicit target use a build supporting native `--faces`.
 The default path keeps its original executable. A change of build can
@@ -38,9 +54,10 @@ the full worker receipt, including these fields.
 
 Keep `info.workflow_version` alongside the engine, options and source
 hashes. This identifies the worker implementation independently of the
-client revision. For a preset, check both `info.options.quality` and
-`info.face_budget.target`. The current presets set the triangle budget
-only. Read the actual texture sizes from `info.mesh.texture_sizes`.
+client revision. Record `info.options.quality`, `info.face_budget.target`,
+`info.options.resolution` and the worker's `info.surface_processing.uv_size`
+when present. Overrides and older clients can change the values associated
+with a preset. Read the actual texture sizes from `info.mesh.texture_sizes`.
 
 Workers with CPU foreground preparation return a `conditioned-front.png`
 for single-image Pixal3D and TRELLIS.2. The Pixal3D input is a cropped RGB

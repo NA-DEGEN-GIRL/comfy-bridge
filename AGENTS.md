@@ -18,13 +18,18 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 - Use `rig` for a draft or `rig --mode weights` to preserve an existing skeleton. Use `views`, then `segment --split`, to export named face sets. Use `--part NAME` with that segmentation ID to process one subset.
 - Keep selection, semantic review and Blender edits in the caller. Use the optional local `gallery` command when a human wants to compare fetched results. It stays in the foreground and has no GPU job controls.
 
-## Mesh density
+## Mesh quality
 
-For `trellis` and `multiview`, pass `--faces N` for a requested triangle count
-or use `--quality low|medium|high|max` for 6000, 30000, 120000 or 300000
-triangles respectively. Omit both flags to keep engine defaults. These
-choices leave generation resolution and texture settings alone. A preset
-sends both its name and target. A custom count sends only `faces`. Read
+For `trellis` and `multiview`, `--quality low|medium|high|max` selects 6000,
+30000, 120000 or 300000 triangles and engine-specific resolution and texture
+defaults. Look up `constraints.quality_defaults` for `trellis` or
+`constraints.by_engine[engine].quality_defaults` for `multiview` in the
+offline catalog. See the [preset table](README.md#choose-mesh-quality).
+Explicit `--faces`, `--resolution` and single-view TRELLIS.2 `--atlas`
+override their own settings in any order. The prompt keeps the preset name.
+`multiview` derives its atlas from the resolution. Pixal3D requires 1024.
+Use `--faces N` alone to change only the triangle count from engine defaults.
+Omit both `--quality` and `--faces` to leave the triangle target to the worker. Read
 `info.mesh.triangles` from the receipt before reporting the final count.
 Keep `info.options.quality`, `info.workflow_version` and `info.warnings`
 when present. Avoid inferring a preset from a numeric target.

@@ -428,7 +428,7 @@ class BridgeTests(unittest.TestCase):
             self.assertNotIn("client_only", inputs["quality"])
             self.assertEqual(inputs["faces"]["type"], "int")
             self.assertEqual((inputs["faces"]["min"], inputs["faces"]["max"]), (1000, 300000))
-            self.assertIn(["quality", "faces"], task["constraints"]["mutually_exclusive"])
+            self.assertNotIn("mutually_exclusive", task["constraints"])
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as done:
                 parser().parse_args([name, "--help"])
@@ -439,6 +439,8 @@ class BridgeTests(unittest.TestCase):
             self.assertIn("1000 to 300000", help_text)
             self.assertIn("150000 triangles at 512", help_text)
             self.assertIn("Omit both", help_text)
+            self.assertIn("override individual preset values", help_text)
+            self.assertIn("without --quality", help_text)
         defaults = "default_faces_by_resolution"
         self.assertEqual(
             tasks["trellis"]["constraints"][defaults],
@@ -447,6 +449,9 @@ class BridgeTests(unittest.TestCase):
         engines = tasks["multiview"]["constraints"]["by_engine"]
         self.assertEqual(engines["trellis"][defaults], {"512": 150000, "1024": 300000})
         self.assertEqual(engines["pixal3d"][defaults], {"1024": 120000})
+        self.assertEqual(engines["trellis"]["atlas_by_resolution"], {"512": 1024, "1024": 2048})
+        self.assertEqual(engines["pixal3d"]["atlas_by_resolution"], {"1024": 2048})
+        self.assertNotIn("atlas", tasks["multiview"]["inputs"])
         self.assertFalse(self.server.calls)
 
     def mesh_commands(self):
@@ -460,40 +465,109 @@ class BridgeTests(unittest.TestCase):
             ["multiview", str(front), "--engine", "pixal3d", "--back", str(back)],
         ]
 
-    def test_presets_send_quality_and_faces_without_changing_other_options(self):
-        for cmd, preset, target, custom in zip(
-            self.mesh_commands(),
-            ("low", "medium", "high", "max"),
-            (6000, 30000, 120000, 300000),
-            (1000, 23456, 300000, 7000),
-        ):
+    def mesh_prompt(self, cmd, *flags):
+        self.call(*cmd, *flags, "--submit-only")
+        return self.server.prompt["1"]["inputs"]
+
+    def enable_presets(self):
+        fields = {
+            "faces": ["INT", {"min": 1000, "max": 300000}],
+            "quality": [["default", "low", "medium", "high", "max"], {"default": "default"}],
+        }
+        self.server.node_info = {"input": {"optional": fields}}
+
+    def test_legacy_mesh_defaults_and_faces_only(self):
+        for cmd, custom in zip(self.mesh_commands(), (1000, 23456, 300000, 7000)):
             with self.subTest(cmd=cmd):
                 self.server.node_info = {}
-                self.call(*cmd, "--submit-only")
-                original = self.server.prompt["1"]["inputs"]
+                original = self.mesh_prompt(cmd)
                 self.assertNotIn("quality", original)
                 self.assertNotIn("faces", original)
-                for flag, value, expected, section in (
-                    ("--quality", preset, target, "optional"),
-                    ("--faces", str(custom), custom, "required"),
-                ):
-                    field = ["INT", {"min": 1000, "max": 300000}]
-                    fields = {"faces": field}
-                    if flag == "--quality":
-                        fields["quality"] = [
-                            ["default", "low", "medium", "high", "max"],
-                            {"default": "default"},
-                        ]
-                    self.server.node_info = {"input": {section: fields}}
-                    self.call(*cmd, flag, value, "--submit-only")
-                    result = self.server.prompt["1"]["inputs"]
-                    self.assertEqual(set(result), set(original) | set(fields))
-                    if flag == "--quality":
-                        self.assertEqual(result["quality"], preset)
-                    self.assertIs(type(result["faces"]), int)
-                    self.assertEqual(result["faces"], expected)
-                    for key in ("resolution", "atlas", "engine", "fov", "seed"):
-                        self.assertEqual(result.get(key), original.get(key))
+                self.assertEqual(original["resolution"], 512 if cmd[0] == "trellis" else 1024)
+                self.assertEqual(original.get("atlas"), 1024 if cmd[0] == "trellis" else None)
+                self.server.node_info = {"input": {"required": {"faces": ["INT"]}}}
+                result = self.mesh_prompt(cmd, "--faces", str(custom))
+                self.assertEqual(set(result), set(original) | {"faces"})
+                self.assertIs(type(result["faces"]), int)
+                self.assertEqual(result["faces"], custom)
+                for key in ("resolution", "atlas", "engine", "fov", "seed"):
+                    self.assertEqual(result.get(key), original.get(key))
+
+    def test_explicit_settings_without_preset(self):
+        single, multi, _, _ = self.mesh_commands()
+        result = self.mesh_prompt(single, "--resolution", "1536", "--atlas", "512")
+        self.assertEqual((result["resolution"], result["atlas"]), (1536, 512))
+        self.assertNotIn("quality", result)
+        self.assertNotIn("faces", result)
+        self.server.node_info = {"input": {"required": {"faces": ["INT"]}}}
+        result = self.mesh_prompt(multi, "--faces", "6000", "--resolution", "512")
+        self.assertEqual((result["resolution"], result["faces"]), (512, 6000))
+        self.assertNotIn("quality", result)
+        self.assertNotIn("atlas", result)
+
+    def test_all_quality_presets_match_catalog_and_prompts(self):
+        self.enable_presets()
+        tasks = self.invoke("capabilities")["data"]["tasks"]
+        for cmd in self.mesh_commands():
+            constraints = tasks[cmd[0]]["constraints"]
+            engine = None
+            if cmd[0] == "multiview":
+                engine = cmd[cmd.index("--engine") + 1]
+                constraints = constraints["by_engine"][engine]
+            for preset, faces, resolution, atlas in (
+                ("low", 6000, 512, 1024),
+                ("medium", 30000, 1024, 2048),
+                ("high", 120000, 1024, 2048),
+                ("max", 300000, 1536, 4096),
+            ):
+                with self.subTest(cmd=cmd, quality=preset):
+                    result = self.mesh_prompt(cmd, "--quality", preset)
+                    expected = {"faces": faces, "resolution": resolution}
+                    if cmd[0] == "trellis":
+                        expected["atlas"] = atlas
+                    else:
+                        expected["resolution"] = 512 if engine == "trellis" and preset == "low" else 1024
+                        self.assertNotIn("atlas", result)
+                        self.assertEqual(result["engine"], engine)
+                    self.assertEqual(constraints["quality_defaults"][preset], expected)
+                    self.assertEqual({k: result[k] for k in expected}, expected)
+                    self.assertEqual(result["quality"], preset)
+                    self.assertEqual(result["seed"], 42)
+
+    def test_mesh_overrides_are_independent_and_order_insensitive(self):
+        self.enable_presets()
+        single, multi, pixal, pixal_multi = self.mesh_commands()
+        for cmd, flags, expected in (
+            (single, "--quality max --faces 8000", (8000, 1536, 4096)),
+            (single, "--resolution 512 --quality max", (300000, 512, 4096)),
+            (single, "--quality max --atlas 1024", (300000, 1536, 1024)),
+            (single, "--faces 6000 --atlas 512 --quality high --resolution 1536", (6000, 1536, 512)),
+            (single, "--quality low --faces 6000", (6000, 512, 1024)),
+            (multi, "--quality low --resolution 1024", (6000, 1024, None)),
+            (multi, "--faces 7999 --quality max --resolution 512", (7999, 512, None)),
+            (pixal, "--quality low --faces 300000", (300000, 1024, None)),
+            (pixal_multi, "--faces 1000 --quality max", (1000, 1024, None)),
+        ):
+            with self.subTest(cmd=cmd, flags=flags):
+                opts = flags.split()
+                result = self.mesh_prompt(cmd, *opts)
+                self.assertEqual(result["quality"], opts[opts.index("--quality") + 1])
+                self.assertEqual((result["faces"], result["resolution"], result.get("atlas")), expected)
+                if cmd[0] == "multiview":
+                    self.assertNotIn("atlas", result)
+
+    def test_mesh_limits_still_apply_to_presets(self):
+        single, multi, pixal, _ = self.mesh_commands()
+        for cmd, flags in (
+            (single, ["--atlas", "4095"]),
+            (multi, ["--atlas", "2048"]),
+            (multi, ["--resolution", "1536"]),
+            (pixal, ["--resolution", "512"]),
+        ):
+            with self.subTest(cmd=cmd, flags=flags):
+                result = self.call(*cmd, "--quality", "low", *flags, expected=2)
+                self.assertEqual(result["data"], {"submitted": False})
+        self.assertFalse(self.server.calls)
 
     def test_quality_schema_before_upload(self):
         cmd = [*self.mesh_commands()[0], "--quality", "low", "--submit-only"]
@@ -522,7 +596,7 @@ class BridgeTests(unittest.TestCase):
     def test_invalid_face_target_never_dials(self):
         for cmd in self.mesh_commands():
             for flags in (
-                ["--quality", "low", "--faces", "6000"],
+                ["--quality", "low", "--faces", "0"],
                 ["--quality", "default"],
                 ["--quality", "ultra"],
                 ["--faces", "999"],

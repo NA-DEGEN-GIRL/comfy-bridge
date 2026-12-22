@@ -16,14 +16,20 @@ GLB = {
 IMAGE = {"type": "source", "extensions": [".png", ".webp", ".jpg", ".jpeg"]}
 MOTION = {"type": "job_id", "job_types": ["kimodo", "gemx", "transition"]}
 PART = {"type": "text", "default": "", "max_chars": 64}
-FACE_PRESETS = {"low": 6000, "medium": 30000, "high": 120000, "max": 300000}
+TRELLIS_PRESETS = {
+    "low": {"faces": 6000, "resolution": 512, "atlas": 1024},
+    "medium": {"faces": 30000, "resolution": 1024, "atlas": 2048},
+    "high": {"faces": 120000, "resolution": 1024, "atlas": 2048},
+    "max": {"faces": 300000, "resolution": 1536, "atlas": 4096},
+}
+FACE_PRESETS = {name: values["faces"] for name, values in TRELLIS_PRESETS.items()}
 FACE_INPUTS = {
     "quality": {
         "type": "text",
         "choices": list(FACE_PRESETS),
         "default": None,
         "target_faces": FACE_PRESETS,
-        "help": "Target triangles by preset ("
+        "help": "Quality preset with triangle targets ("
         + ", ".join(f"{k}={v}" for k, v in FACE_PRESETS.items())
         + ").",
     },
@@ -32,13 +38,12 @@ FACE_INPUTS = {
         "min": 1000,
         "max": 300000,
         "default": None,
-        "help": "Custom target triangle count",
+        "help": "Override only the triangle target",
     },
 }
 FACE_RULE = (
-    "Use either --quality or --faces for a triangle target. The actual count may differ. "
-    "A preset sends its name and face target. --faces sends only the number. "
-    "Omit both to keep worker defaults."
+    "Explicit flags override individual preset values. The preset name is preserved. "
+    "Omit both --quality and --faces to keep worker triangle defaults. The actual count may differ."
 )
 TRELLIS_DEFAULTS = {"512": 150000, "1024": 300000, "1536": 300000}
 TASKS = {
@@ -57,12 +62,15 @@ TASKS = {
             **FACE_INPUTS,
         },
         "constraints": {
-            "mutually_exclusive": [["quality", "faces"]],
+            "quality_defaults": TRELLIS_PRESETS,
             "default_faces_by_resolution": TRELLIS_DEFAULTS,
         },
         "rules": [
             FACE_RULE,
-            "TRELLIS.2 targets 150000 triangles at 512 and 300000 at 1024 or 1536.",
+            "Preset resolution/atlas pairs are " + ", ".join(
+                f"{name}={p['resolution']}/{p['atlas']}" for name, p in TRELLIS_PRESETS.items()
+            ) + ".",
+            "Without a target TRELLIS.2 uses 150000 triangles at 512 and 300000 at 1024 or 1536.",
         ],
     },
     "multiview": {
@@ -84,7 +92,6 @@ TASKS = {
             **FACE_INPUTS,
         },
         "constraints": {
-            "mutually_exclusive": [["quality", "faces"]],
             "camera_azimuth_degrees": {
                 "front": 0,
                 "left": 90,
@@ -96,12 +103,22 @@ TASKS = {
             "by_engine": {
                 "pixal3d": {
                     "resolution": [1024],
+                    "quality_defaults": {
+                        name: {"faces": faces, "resolution": 1024}
+                        for name, faces in FACE_PRESETS.items()
+                    },
+                    "atlas_by_resolution": {"1024": 2048},
                     "default_faces_by_resolution": {"1024": 120000},
                     "views": [1, 2, 3, 4],
                     "single_image": "Dedicated checkpoint, alpha or BiRefNet, centered crop",
                 },
                 "trellis": {
                     "resolution": [512, 1024],
+                    "atlas_by_resolution": {"512": 1024, "1024": 2048},
+                    "quality_defaults": {
+                        name: {"faces": p["faces"], "resolution": min(p["resolution"], 1024)}
+                        for name, p in TRELLIS_PRESETS.items()
+                    },
                     "default_faces_by_resolution": {
                         k: TRELLIS_DEFAULTS[k] for k in ("512", "1024")
                     },
@@ -113,13 +130,14 @@ TASKS = {
         },
         "rules": [
             FACE_RULE,
-            "TRELLIS.2 targets 150000 triangles at 512 and 300000 at 1024. Pixal3D targets 120000.",
+            "TRELLIS.2 presets use 512 for low and 1024 for medium, high and max.",
+            "Without a target TRELLIS.2 uses 150000 triangles at 512 and 300000 at 1024. Pixal3D uses 120000.",
             "For Pixal3D, front alone selects its single-image checkpoint. A rectangular image is accepted.",
             "For multiple views supply front plus one or more of left/back/right, at 90-degree intervals.",
             "Use the trellis command for a single TRELLIS.2 image.",
             "Left is the subject's left side (+X camera for a +Z-facing subject, Y up).",
             "Multiple views require aligned squares with alpha or black backgrounds. FOV is for Pixal3D.",
-            "Pixal3D uses 1024. TRELLIS uses 512 or 1024.",
+            "TRELLIS.2 uses a 1024 atlas at 512 and 2048 at 1024. Pixal3D always uses 1024 with a 2048 atlas.",
         ],
     },
     "transition": {
@@ -272,14 +290,14 @@ def catalog():
 
 def add_inputs(parser, task):
     inputs = TASKS[task]["inputs"]
-    groups = {}
-    for names in TASKS[task].get("constraints", {}).get("mutually_exclusive", []):
-        groups.update(dict.fromkeys(names, parser.add_mutually_exclusive_group()))
     for name, spec in inputs.items():
         kwargs = {}
         flag = "default" in spec or "required_flag" in spec
         if "default" in spec:
             kwargs["default"] = spec["default"]
+        if task in ("trellis", "multiview") and name in ("resolution", "atlas"):
+            # An explicit value may equal the legacy default and must still win.
+            kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
             kwargs["default"] = None
         if spec.get("required_flag"):
@@ -305,9 +323,10 @@ def add_inputs(parser, task):
             default = repr(spec["default"])
             if task == "transition" and name in ("seed", "seconds", "prompt"):
                 default += " for Kimodo only"
+            if task in ("trellis", "multiview") and name in ("resolution", "atlas"):
+                default += " without --quality"
             kwargs["help"] = (summary + " (default " + default + ")").strip()
-        target = groups.get(name, parser)
-        target.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
+        parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
 
 
@@ -356,7 +375,8 @@ def check_face_support(node, target, quality=None):
     raise BridgeError(
         "NODE_INCOMPATIBLE",
         f"The worker does not advertise the {quality} preset. "
-        f"Update the worker or use --faces {target} for the numeric target.",
+        f"Update the worker or omit --quality and use --faces {target}. "
+        "Set the desired resolution and any supported atlas explicitly.",
         field="quality",
         exit_code=3,
     )
@@ -410,13 +430,18 @@ def parts_file(name):
 
 def validate(args):
     params, uploads, dependencies = {}, {}, {}
+    preset = {}
+    if args.cmd in ("trellis", "multiview") and args.quality is not None:
+        constraints = TASKS[args.cmd]["constraints"]
+        if args.cmd == "multiview":
+            constraints = constraints["by_engine"][args.engine]
+        preset = constraints["quality_defaults"][args.quality]
     for key, spec in TASKS[args.cmd]["inputs"].items():
         value = getattr(args, key)
-        if key in FACE_INPUTS:
+        if value is None and args.cmd in ("trellis", "multiview"):
+            value = preset.get(key, spec["default"])
             if value is None:
                 continue
-            if key == "quality":
-                params["faces"] = FACE_PRESETS[value]
         if args.cmd == "transition" and key in ("seed", "seconds", "prompt"):
             if value is None:
                 value = spec["default"]
@@ -468,7 +493,7 @@ def validate(args):
             invalid("Provide a second view or use the trellis command for one image.")
         if len({path.resolve() for path in uploads.values()}) != len(uploads):
             invalid("Use a distinct image for each direction.")
-        if args.engine == "pixal3d" and args.resolution != 1024:
+        if args.engine == "pixal3d" and params["resolution"] != 1024:
             invalid("Pixal3D requires --resolution 1024.", "resolution")
         if args.engine == "trellis" and args.fov != 20:
             invalid("--fov is only supported by Pixal3D.", "fov")

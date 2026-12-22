@@ -89,39 +89,43 @@ Always check the ID on `SUBMISSION_UNKNOWN` or `JOB_EXISTS` before resubmitting.
 
 Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the eight worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
 
-## Choose a triangle target
+## Choose mesh quality
 
-Use one of `--quality` or `--faces` when generating a mesh. Both work with
-`trellis` and `multiview`, including a single Pixal3D image.
+Starting with CLI 1.3.0, `--quality` sets defaults for triangle count,
+generation resolution and texture atlas size. Each explicit flag overrides
+only its own setting. The pairs below show **resolution / atlas** in pixels.
 
-| Preset | Target triangles |
-| --- | ---: |
-| `low` | 6,000 |
-| `medium` | 30,000 |
-| `high` | 120,000 |
-| `max` | 300,000 |
+| Preset | Target triangles | TRELLIS.2 single | TRELLIS.2 multiple | Pixal3D, any view count |
+| --- | ---: | ---: | ---: | ---: |
+| `low` | 6,000 | 512 / 1024 | 512 / 1024 | 1024 / 2048 |
+| `medium` | 30,000 | 1024 / 2048 | 1024 / 2048 | 1024 / 2048 |
+| `high` | 120,000 | 1024 / 2048 | 1024 / 2048 | 1024 / 2048 |
+| `max` | 300,000 | 1536 / 4096 | 1024 / 2048 | 1024 / 2048 |
 
 ```sh
-comfy-bridge trellis front.png --resolution 1024 --quality low --out ./assets
+comfy-bridge trellis front.png --quality high --faces 8000 --out ./assets
+comfy-bridge trellis front.png --quality max --resolution 1024 --atlas 2048 --out ./assets
 comfy-bridge multiview front.png --engine pixal3d --faces 8000 --out ./assets
-comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --out ./assets
+comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --faces 15000 --out ./assets
 ```
 
-`--quality low` sends the preset name and a target of 6,000 triangles.
-`--faces 6000` sends only the numeric target. Compatible workers preserve
-the preset in `receipt.json` under `info.options.quality`. Check
-`info.workflow_version` and `info.warnings` when comparing runs.
+The first example keeps the `high` preset's 1024 resolution and 2048 atlas
+while asking for 8,000 triangles. On `trellis`, use `--resolution` and
+`--atlas` independently. On `multiview`, the worker derives the atlas from
+the resolution. This command has no `--atlas` flag. Pixal3D requires 1024.
 
 `--faces` accepts integers from 1,000 through 300,000. The target controls
-simplification before UV unwrapping. Generation resolution and texture size
-stay independent. A mesh can finish below the target, and cleanup can change
-the final count. Check `receipt.json` at `info.mesh.triangles` for the
-actual triangle count.
+simplification before UV unwrapping. Cleanup can change the final count.
+Check `receipt.json` for the preset in `info.options.quality`, the requested
+target in `info.face_budget.target` and the actual count in `info.mesh.triangles`.
+Check `info.workflow_version` and `info.warnings` when comparing runs.
 
-Omit both flags for the worker defaults. TRELLIS.2 targets 150,000 triangles
-at resolution 512 and 300,000 at 1024 or 1536. Pixal3D targets 120,000.
-Single-image TRELLIS.2 defaults to 512. The multiview command defaults to
-1024. An explicit target requires a worker with
+Omitting `--quality` preserves the previous defaults, including when using
+`--faces` alone. Single-image TRELLIS.2 defaults to 512 / 1024 and
+`multiview` defaults to 1024 / 2048. With neither flag, TRELLIS.2 targets
+150,000 triangles at resolution 512 and 300,000 at 1024 or 1536.
+Pixal3D targets 120,000. Older workers can reject custom counts combined
+with a preset. Check the worker's
 [triangle target support](docs/protocol.md#triangle-targets).
 
 ## Compare results locally
