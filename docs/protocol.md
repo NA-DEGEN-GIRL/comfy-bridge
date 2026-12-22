@@ -1,5 +1,25 @@
 # Protocol and recovery
 
+## Triangle targets
+
+The CLI resolves `quality` to an integer using the offline catalog's
+`inputs.quality.target_faces`. It sends a single `faces` input to
+`Comfy3D_trellis` or `Comfy3D_multiview` for explicit targets. With both flags
+omitted, neither field appears in the request.
+
+Compatible workers advertise `faces` as an `INT` in their node input schema
+and accept targets from 1000 through 300000. The CLI checks the advertised
+range before upload and reports `NODE_INCOMPATIBLE` on unsupported workers.
+The worker applies the target before UV mapping. Single-image TRELLIS.2
+requests with an explicit target use a build supporting native `--faces`.
+The default path keeps its original executable. A change of build can
+affect the result even with the same seed.
+
+For workers exposing `info.face_budget`, `target` is the requested or default
+triangle count, `actual` is the measured count after cleanup, and `explicit`
+records whether the client supplied a target. `info.mesh.triangles` also
+reports the measured count on older workers.
+
 ## JSON interface
 
 The CLI writes one JSON object to stdout on success and on handled errors, including argument errors. Help is text. The success flag describes the command. For a job query, inspect the job's own status separately.

@@ -84,6 +84,36 @@ The command catalog is offline. Only task submission wakes a sleeping backend. T
 
 Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the eight worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
 
+## Choose a triangle target
+
+Use one of `--quality` or `--faces` when generating a mesh. Both work with
+`trellis` and `multiview`, including a single Pixal3D image.
+
+| Preset | Target triangles |
+| --- | ---: |
+| `low` | 6,000 |
+| `medium` | 30,000 |
+| `high` | 120,000 |
+| `max` | 300,000 |
+
+```sh
+comfy-bridge trellis front.png --resolution 1024 --quality low --out ./assets
+comfy-bridge multiview front.png --engine pixal3d --faces 8000 --out ./assets
+comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --out ./assets
+```
+
+`--faces` accepts integers from 1,000 through 300,000. The target controls
+simplification before UV unwrapping. Generation resolution and texture size
+stay independent. A mesh can finish below the target, and cleanup can change
+the final count. Check `receipt.json` at `info.mesh.triangles` for the
+actual triangle count.
+
+Omit both flags for the worker defaults. TRELLIS.2 targets 150,000 triangles
+at resolution 512 and 300,000 at 1024 or 1536. Pixal3D targets 120,000.
+Single-image TRELLIS.2 defaults to 512. The multiview command defaults to
+1024. An explicit target requires a worker with
+[triangle target support](docs/protocol.md#triangle-targets).
+
 ## Compare results locally
 
 The optional gallery is a read-only Korean-language web viewer. It opens one folder of fetched results on the computer running the command. It never connects to the gateway or asks for a GPU.

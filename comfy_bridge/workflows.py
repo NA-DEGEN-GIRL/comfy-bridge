@@ -16,6 +16,31 @@ GLB = {
 IMAGE = {"type": "source", "extensions": [".png", ".webp", ".jpg", ".jpeg"]}
 MOTION = {"type": "job_id", "job_types": ["kimodo", "gemx", "transition"]}
 PART = {"type": "text", "default": "", "max_chars": 64}
+FACE_PRESETS = {"low": 6000, "medium": 30000, "high": 120000, "max": 300000}
+FACE_INPUTS = {
+    "quality": {
+        "type": "text",
+        "choices": list(FACE_PRESETS),
+        "default": None,
+        "target_faces": FACE_PRESETS,
+        "client_only": True,
+        "help": "Target triangles by preset ("
+        + ", ".join(f"{k}={v}" for k, v in FACE_PRESETS.items())
+        + ").",
+    },
+    "faces": {
+        "type": "int",
+        "min": 1000,
+        "max": 300000,
+        "default": None,
+        "help": "Custom target triangle count",
+    },
+}
+FACE_RULE = (
+    "Use either --quality or --faces for a triangle target. The actual count may differ. "
+    "The client sends only faces when either option is set. Omit both to keep worker defaults."
+)
+TRELLIS_DEFAULTS = {"512": 150000, "1024": 300000, "1536": 300000}
 TASKS = {
     "trellis": {
         "model": "TRELLIS.2",
@@ -29,7 +54,16 @@ TASKS = {
                 "default": 1024,
             },
             "seed": SEED,
+            **FACE_INPUTS,
         },
+        "constraints": {
+            "mutually_exclusive": [["quality", "faces"]],
+            "default_faces_by_resolution": TRELLIS_DEFAULTS,
+        },
+        "rules": [
+            FACE_RULE,
+            "TRELLIS.2 targets 150000 triangles at 512 and 300000 at 1024 or 1536.",
+        ],
     },
     "multiview": {
         "model": "Pixal3D single image or matched views with Pixal3D or TRELLIS.2",
@@ -47,8 +81,10 @@ TASKS = {
             "resolution": {"type": "int", "choices": [512, 1024], "default": 1024},
             "fov": {"type": "float", "min": 1.0, "max": 170.0, "default": 20.0},
             "seed": SEED,
+            **FACE_INPUTS,
         },
         "constraints": {
+            "mutually_exclusive": [["quality", "faces"]],
             "camera_azimuth_degrees": {
                 "front": 0,
                 "left": 90,
@@ -60,11 +96,15 @@ TASKS = {
             "by_engine": {
                 "pixal3d": {
                     "resolution": [1024],
+                    "default_faces_by_resolution": {"1024": 120000},
                     "views": [1, 2, 3, 4],
                     "single_image": "Dedicated checkpoint, alpha or BiRefNet, centered crop",
                 },
                 "trellis": {
                     "resolution": [512, 1024],
+                    "default_faces_by_resolution": {
+                        k: TRELLIS_DEFAULTS[k] for k in ("512", "1024")
+                    },
                     "views": [2, 3, 4],
                     "at_least_one_of": ["left", "back", "right"],
                     "ignored_default_only": {"fov": 20},
@@ -72,6 +112,8 @@ TASKS = {
             },
         },
         "rules": [
+            FACE_RULE,
+            "TRELLIS.2 targets 150000 triangles at 512 and 300000 at 1024. Pixal3D targets 120000.",
             "For Pixal3D, front alone selects its single-image checkpoint. A rectangular image is accepted.",
             "For multiple views supply front plus one or more of left/back/right, at 90-degree intervals.",
             "Use the trellis command for a single TRELLIS.2 image.",
@@ -229,7 +271,11 @@ def catalog():
 
 
 def add_inputs(parser, task):
-    for name, spec in TASKS[task]["inputs"].items():
+    inputs = TASKS[task]["inputs"]
+    groups = {}
+    for names in TASKS[task].get("constraints", {}).get("mutually_exclusive", []):
+        groups.update(dict.fromkeys(names, parser.add_mutually_exclusive_group()))
+    for name, spec in inputs.items():
         kwargs = {}
         flag = "default" in spec or "required_flag" in spec
         if "default" in spec:
@@ -246,24 +292,52 @@ def add_inputs(parser, task):
             kwargs["type"] = {"int": int, "float": float}.get(spec["type"], str)
         if "min" in spec:
             kwargs["help"] = f"{spec['min']} to {spec['max']}"
+        if "help" in spec:
+            kwargs["help"] = (spec["help"] + " " + kwargs.get("help", "")).strip()
         if "extensions" in spec:
             kwargs["help"] = ", ".join(spec["extensions"]) + (
                 " or a completed " + "/".join(spec["job_types"]) + " ID"
                 if "job_types" in spec
                 else ""
             )
-        if "default" in spec:
+        if spec.get("default") is not None:
             summary = kwargs.get("help", "")
             default = repr(spec["default"])
             if task == "transition" and name in ("seed", "seconds", "prompt"):
                 default += " for Kimodo only"
             kwargs["help"] = (summary + " (default " + default + ")").strip()
-        parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
+        target = groups.get(name, parser)
+        target.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
 
 
 def invalid(message, field=None):
     raise BridgeError("INVALID_INPUT", message, field=field)
+
+
+def check_face_support(node, target):
+    """Fail closed before uploads when an older node would ignore the target."""
+    inputs = node.get("input") if isinstance(node, dict) else None
+    if isinstance(inputs, dict):
+        for section in ("optional", "required"):
+            fields = inputs.get(section)
+            if not isinstance(fields, dict) or "faces" not in fields:
+                continue
+            field = fields["faces"]
+            if not isinstance(field, list) or not field or field[0] != "INT":
+                break
+            bounds = field[1] if len(field) > 1 else {}
+            if isinstance(bounds, dict):
+                lo, hi = bounds.get("min", target), bounds.get("max", target)
+                if type(lo) in (int, float) and type(hi) in (int, float) and lo <= target <= hi:
+                    return
+    raise BridgeError(
+        "NODE_INCOMPATIBLE",
+        f"The worker does not advertise support for a target of {target} triangles. "
+        "Update the worker or omit --quality and --faces to use its default.",
+        field="faces",
+        exit_code=3,
+    )
 
 
 def parts_file(name):
@@ -316,6 +390,12 @@ def validate(args):
     params, uploads, dependencies = {}, {}, {}
     for key, spec in TASKS[args.cmd]["inputs"].items():
         value = getattr(args, key)
+        if key in FACE_INPUTS:
+            if value is None:
+                continue
+            if key == "quality":
+                params["faces"] = FACE_PRESETS[value]
+                continue
         if args.cmd == "transition" and key in ("seed", "seconds", "prompt"):
             if value is None:
                 value = spec["default"]

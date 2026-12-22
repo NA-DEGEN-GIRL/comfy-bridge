@@ -10,7 +10,7 @@ from . import JOB_ID, BridgeError, check_id
 from .artifacts import fetch
 from .config import user_dir
 from .transport import NETWORK_ERRORS
-from .workflows import TASKS, validate
+from .workflows import TASKS, check_face_support, validate
 
 
 def journal():
@@ -217,7 +217,9 @@ def submit(client, args, inputs, rid):
                         "INVALID_INPUT",
                         "Retain at most 8820 source frames in total at 30 Hz.",
                     )
-    client.prepare(args.cmd, args.gpu_wait)
+    node = client.prepare(args.cmd, args.gpu_wait)
+    if "faces" in params:
+        check_face_support(node, params["faces"])
     for field, upload in uploads.items():
         params[field] = client.upload(upload)
     record(rid, args.cmd)

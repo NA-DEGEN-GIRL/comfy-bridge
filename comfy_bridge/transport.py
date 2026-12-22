@@ -229,9 +229,10 @@ class Client:
             try:
                 self.api("system_stats", wake=True)
                 node = "Comfy3D_" + task
-                if node not in self.api("object_info/" + node):
+                info = self.api("object_info/" + node)
+                if node not in info:
                     raise BridgeError("NODE_MISSING", "Worker is missing " + node, exit_code=3)
-                return
+                return info[node]
             except BridgeError as exc:
                 remaining = deadline - time.monotonic()
                 if exc.code != "GPU_BUSY" or remaining <= 0:

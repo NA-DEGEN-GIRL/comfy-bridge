@@ -79,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.reply({})
         elif path.startswith("object_info/"):
-            self.reply({path.split("/")[-1]: {}})
+            self.reply({path.split("/")[-1]: s.node_info})
         else:
             self.reply({}, 404)
 
@@ -134,6 +134,7 @@ class BridgeTests(unittest.TestCase):
             if key.startswith("COMFY_BRIDGE_"):
                 del os.environ[key]
         s = self.server
+        s.node_info = {}
         s.calls, s.job, s.artifact, s.health, s.busy, s.disconnect = (
             [],
             None,
@@ -169,9 +170,17 @@ class BridgeTests(unittest.TestCase):
                 (ROOT / "workflows" / "3d" / (task + ".json")).read_text()
             )["1"]
             self.assertEqual(graph["class_type"], "Comfy3D_" + task)
-            expected = {"file" if key == "source" else key for key in spec["inputs"]}
+            # The example graphs omit the opt-in triangle target.
+            expected = {
+                "file" if key == "source" else key
+                for key in spec["inputs"]
+                if key not in ("quality", "faces")
+            }
             self.assertEqual(set(graph["inputs"]), expected | {"request_id"})
             for key, item in spec["inputs"].items():
+                if key in ("quality", "faces"):
+                    self.assertIsNone(item["default"])
+                    continue
                 if (
                     "default" in item
                     and task == "multiview"
@@ -352,6 +361,115 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["error"]["code"], "GPU_BUSY")
         self.assertTrue(result["error"]["retryable"])
         self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+
+    def test_face_options_catalog_and_help(self):
+        tasks = self.invoke("capabilities")["data"]["tasks"]
+        presets = {"low": 6000, "medium": 30000, "high": 120000, "max": 300000}
+        for name, task in tasks.items():
+            inputs = task["inputs"]
+            if name not in ("trellis", "multiview"):
+                self.assertTrue({"quality", "faces"}.isdisjoint(inputs))
+                continue
+            for key in ("quality", "faces"):
+                self.assertEqual(inputs[key]["cli"], "--" + key)
+                self.assertFalse(inputs[key]["required"])
+                self.assertIsNone(inputs[key]["default"])
+            self.assertEqual(inputs["quality"]["choices"], list(presets))
+            self.assertEqual(inputs["quality"]["target_faces"], presets)
+            self.assertTrue(inputs["quality"]["client_only"])
+            self.assertEqual(inputs["faces"]["type"], "int")
+            self.assertEqual((inputs["faces"]["min"], inputs["faces"]["max"]), (1000, 300000))
+            self.assertIn(["quality", "faces"], task["constraints"]["mutually_exclusive"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as done:
+                parser().parse_args([name, "--help"])
+            self.assertEqual(done.exception.code, 0)
+            help_text = " ".join(out.getvalue().split())
+            for key, count in presets.items():
+                self.assertIn(f"{key}={count}", help_text)
+            self.assertIn("1000 to 300000", help_text)
+            self.assertIn("150000 triangles at 512", help_text)
+            self.assertIn("Omit both", help_text)
+        defaults = "default_faces_by_resolution"
+        self.assertEqual(
+            tasks["trellis"]["constraints"][defaults],
+            {"512": 150000, "1024": 300000, "1536": 300000},
+        )
+        engines = tasks["multiview"]["constraints"]["by_engine"]
+        self.assertEqual(engines["trellis"][defaults], {"512": 150000, "1024": 300000})
+        self.assertEqual(engines["pixal3d"][defaults], {"1024": 120000})
+        self.assertFalse(self.server.calls)
+
+    def mesh_commands(self):
+        front, back = self.root / "front.png", self.root / "back.png"
+        front.write_bytes(b"front")
+        back.write_bytes(b"back")
+        return [
+            ["trellis", str(front)],
+            ["multiview", str(front), "--engine", "trellis", "--back", str(back)],
+            ["multiview", str(front), "--engine", "pixal3d"],
+            ["multiview", str(front), "--engine", "pixal3d", "--back", str(back)],
+        ]
+
+    def test_face_target_wires_only_an_integer_and_preserves_legacy_prompts(self):
+        for cmd, preset, target, custom in zip(
+            self.mesh_commands(),
+            ("low", "medium", "high", "max"),
+            (6000, 30000, 120000, 300000),
+            (1000, 23456, 300000, 7000),
+        ):
+            with self.subTest(cmd=cmd):
+                self.server.node_info = {}
+                self.call(*cmd, "--submit-only")
+                original = self.server.prompt["1"]["inputs"]
+                self.assertNotIn("quality", original)
+                self.assertNotIn("faces", original)
+                for flag, value, expected, section in (
+                    ("--quality", preset, target, "optional"),
+                    ("--faces", str(custom), custom, "required"),
+                ):
+                    field = ["INT", {"min": 1000, "max": 300000}]
+                    self.server.node_info = {"input": {section: {"faces": field}}}
+                    self.call(*cmd, flag, value, "--submit-only")
+                    result = self.server.prompt["1"]["inputs"]
+                    self.assertEqual(set(result), set(original) | {"faces"})
+                    self.assertIs(type(result["faces"]), int)
+                    self.assertEqual(result["faces"], expected)
+                    for key in ("resolution", "atlas", "engine", "fov", "seed"):
+                        self.assertEqual(result.get(key), original.get(key))
+
+    def test_invalid_face_target_never_dials(self):
+        for cmd in self.mesh_commands():
+            for flags in (
+                ["--quality", "low", "--faces", "6000"],
+                ["--quality", "ultra"],
+                ["--faces", "999"],
+                ["--faces", "300001"],
+                ["--faces", "6000.5"],
+                ["--faces", "false"],
+                ["--faces", "1e5"],
+            ):
+                with self.subTest(cmd=cmd, flags=flags):
+                    error = self.call(*cmd, *flags, expected=2)["error"]
+                    self.assertIn(error["code"], ("USAGE", "INVALID_INPUT"))
+        self.assertFalse(self.server.calls)
+
+    def test_unsupported_face_target_stops_before_upload(self):
+        cmds = self.mesh_commands()
+        for cmd, args, info in (
+            (cmds[0], ["--quality", "high"], {}),
+            (cmds[1], ["--faces", "8000"], {"input": {"optional": {}}}),
+            (cmds[2], ["--quality", "max"], {"input": {"required": {"faces": ["STRING"]}}}),
+            (cmds[3], ["--faces", "9000"], {"input": {"optional": {"faces": ["INT", {"max": 6000}]}}}),
+        ):
+            with self.subTest(cmd=cmd):
+                self.server.calls.clear()
+                self.server.node_info = info
+                error = self.call(*cmd, *args, "--submit-only", expected=3)["error"]
+                self.assertEqual(error["code"], "NODE_INCOMPATIBLE")
+                self.assertEqual(error["field"], "faces")
+                self.assertEqual([m for m, _, _ in self.server.calls], ["GET"] * 3)
+        self.assertEqual(self.invoke("recent")["data"]["attempts"], [])
 
     def test_pixal_single_upload(self):
         a = self.root / "art.png"

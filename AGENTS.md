@@ -18,6 +18,14 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 - Use `rig` for a draft or `rig --mode weights` to preserve an existing skeleton. Use `views`, then `segment --split`, to export named face sets. Use `--part NAME` with that segmentation ID to process one subset.
 - Keep selection, semantic review and Blender edits in the caller. Use the optional local `gallery` command when a human wants to compare fetched results. It stays in the foreground and has no GPU job controls.
 
+## Mesh density
+
+For `trellis` and `multiview`, pass `--faces N` for a requested triangle count
+or use `--quality low|medium|high|max` for 6000, 30000, 120000 or 300000
+triangles respectively. Omit both flags to keep engine defaults. These
+choices leave generation resolution and texture settings alone. Read
+`info.mesh.triangles` from the receipt before reporting the final count.
+
 ## Maintaining the client
 
 Run `python -m unittest discover -s tests -v` with Python 3.11 or newer. Keep the task catalog and API examples consistent. Preserve the single-object JSON interface, explicit transport selection, no-wake reads, no automatic POST replay and verified no-clobber downloads. Only run live tests against an authorized gateway. Publish no host settings, user-specific paths, tokens, model weights, logs or receipts. The installed CLI runs a committed snapshot. Reinstall with `python tools/install.py` after updating the checkout.
