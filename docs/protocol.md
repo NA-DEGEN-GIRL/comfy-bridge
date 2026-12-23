@@ -37,7 +37,8 @@ goes to the right or bottom. Square inputs and single-image jobs retain
 their existing processing. Keep subjects aligned at the same scale across
 the separate image files. Padding cannot correct differences in framing.
 
-- TRELLIS.2 uses the supplied alpha or runs CPU BiRefNet on opaque inputs **before** adding transparent margins.
+- Both engines extend a transparent background with transparent pixels. The worker treats a minimum alpha below 250 out of 255 as existing transparency.
+- TRELLIS.2 uses the supplied alpha or runs CPU BiRefNet on opaque inputs **before** adding transparent margins. A transparent border added by the caller can bypass BiRefNet.
 - Pixal3D accepts transparent or black backgrounds for rectangles. It rejects opaque rectangles with nonblack backgrounds. Remove the background or export on black first. Square inputs retain their previous background handling.
 - UltraTex uses the same padded framing for each selected reference.
 
@@ -75,6 +76,7 @@ Use `--quality source --resolution 1536` for the former single-image `max`.
 | Flags for `trellis` | Resolved mesh settings in `Comfy3D_trellis` |
 | --- | --- |
 | None | `"quality": "high", "faces": 30000, "resolution": 1024, "atlas": 1024` |
+| `--quality high --atlas 2048` | `"quality": "high", "faces": 30000, "resolution": 1024, "atlas": 2048` |
 | `--quality preview` | `"quality": "preview", "faces": 6000, "resolution": 512, "atlas": 1024` |
 | `--faces 6000` | `"quality": "high", "faces": 6000, "resolution": 1024, "atlas": 1024` |
 | `--quality medium --atlas 2048` | `"quality": "medium", "faces": 15000, "resolution": 1024, "atlas": 2048` |

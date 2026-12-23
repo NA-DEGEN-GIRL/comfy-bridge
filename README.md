@@ -121,6 +121,9 @@ Align the subject across views and match the pose, scale and framing. Avoid
 grids and duplicate images.
 
 With the updated worker for 1.9.0, **rectangular views work automatically**.
+Keep each view's original aspect ratio. Both engines add transparent
+margins to transparent images. Adding a transparent border to an opaque
+image yourself can cause TRELLIS.2 to skip background removal.
 For 2–4 images, the worker centers each rectangle on a square as wide and tall
 as that image’s longer side, without stretching or cropping. An odd extra
 pixel goes on the right or bottom. For example, a 769 × 1024 image gains
@@ -131,10 +134,10 @@ in the receipt for the exact margins.
 | Engine | `--resolution` | Preparing two or more views |
 | --- | --- | --- |
 | TRELLIS.2 (default) | 512 or 1024 | The worker uses each image’s alpha or removes an opaque background with CPU BiRefNet before adding transparent margins. |
-| `--engine pixal3d` | 1024 | Supply aligned views. Rectangular images require a transparent or black background. For other backgrounds, remove the background or export on black first. The worker composites alpha over black and skips background removal. Set `--fov` to the camera’s horizontal field of view in degrees (1–170, default 20). |
+| `--engine pixal3d` | 1024 | Use aligned cutouts or a black background. The worker composites alpha over black and rejects opaque rectangles with nonblack backgrounds. Padding alone leaves the background in place. Set `--fov` to the camera’s horizontal field of view in degrees (1–170, default 20). |
 
 For **one image with Pixal3D**, use `comfy-bridge multiview art.png --engine pixal3d --submit-only`.
-Its single-image checkpoint accepts rectangular images (32–4096 px on each side).
+Its single-image checkpoint accepts opaque rectangles (32–4096 px on each side) with any background.
 The worker uses alpha or BiRefNet and centers the foreground with a 1.1 crop
 factor. Inspect `conditioned-front.png` for lost detail.
 
@@ -226,6 +229,22 @@ below show **geometry resolution / texture atlas size**.
 | `max` | 50,000 | 1024 / 2048 | 1024 / 2048 | 1024 / 2048 |
 | `source` | 300,000 | 1024 / 4096 | 1024 / 2048 | 1024 / 2048 |
 
+For **single-image TRELLIS.2**, start with the default `high` for ordinary
+props (30,000 target triangles, 1K atlas). For facial features or intricate painted
+details on equipment, try a 2K atlas first if the silhouette looks right.
+This keeps the same triangle target and may sharpen small features.
+Each run generates a new mesh, so check the shape again after a rerun.
+Choose `max` (50,000 target triangles, 2K atlas) when the shape also needs
+more detail. A file size limit (`--max-size-mb`) can shrink the final atlas.
+
+```sh
+comfy-bridge trellis prop.png --out ./assets
+comfy-bridge trellis character.png --quality high --atlas 2048 --out ./assets
+comfy-bridge trellis armor.png --quality max --out ./assets
+```
+
+You can also override individual settings.
+
 ```sh
 comfy-bridge trellis front.png --faces 39000 --out ./assets
 comfy-bridge trellis front.png --quality source --resolution 1536 --out ./assets
@@ -234,13 +253,13 @@ comfy-bridge multiview front.png --engine pixal3d --quality low --out ./assets
 comfy-bridge multiview front.png --back back.png --quality medium --max-size-mb 3 --out ./assets
 ```
 
-The first example keeps the `high` preset's 1024 resolution and 1024 atlas
+The `--faces 39000` example keeps the `high` preset's 1024 resolution and 1024 atlas
 while asking for 39,000 triangles. Single-image `trellis` accepts
 `--resolution` 512, 1024 or 1536 and `--atlas` 512, 1024, 2048 or 4096.
 The atlas sets the size of the baked texture. The engine chooses the internal
 material inference resolution separately. On `multiview`, the worker derives
 the atlas from the resolution. This command has no `--atlas` flag.
-Pixal3D requires 1024.
+At `--resolution 1024` both engines already use a 2K atlas. Pixal3D requires 1024.
 
 `--faces` accepts integers from 1,000 through 300,000. The target controls
 simplification before UV unwrapping. Cleanup can change the final count.

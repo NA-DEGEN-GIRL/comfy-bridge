@@ -118,15 +118,20 @@ TASKS = {
         "model": "TRELLIS.2",
         "output": "textured GLB",
         "examples": {
+            "character_or_fine_detail": "comfy-bridge trellis front.png --quality high --atlas 2048 --submit-only",
             "ultratex_auto_tilt": "comfy-bridge trellis front.png --texture ultratex --texture-tilt auto --submit-only",
         },
         "inputs": {
             "source": IMAGE,
-            "resolution": {"type": "int", "choices": [512, 1024, 1536], "default": 1024},
+            "resolution": {"type": "int", "choices": [512, 1024, 1536], "default": 1024,
+                           "help": "Geometry grid resolution. Use --atlas for texture detail."},
             "atlas": {
                 "type": "int",
                 "choices": [512, 1024, 2048, 4096],
                 "default": 1024,
+                "help": "Baked texture size in pixels. Try 2048 for facial features or fine patterns. "
+                "The triangle target stays the same, but a rerun can change the mesh. "
+                "A file size limit can reduce the final atlas.",
             },
             "seed": SEED,
             **MESH_INPUTS,
@@ -139,6 +144,9 @@ TASKS = {
         "rules": [
             "Use trellis for one image. For 2-4 matched images see comfy-bridge multiview --help. "
             "TRELLIS.2 is the default. Front and back alone are enough.",
+            "For ordinary props use high (30000 triangles, 1024 atlas). For facial features or fine patterns "
+            "try --quality high --atlas 2048 before increasing triangles if the shape looks right. "
+            "Try --quality max (50000 triangles, 2048 atlas) when geometry also needs detail.",
             FACE_RULE,
             TEXTURE_RULE,
             "Preset resolution/atlas pairs are " + ", ".join(
@@ -153,6 +161,7 @@ TASKS = {
         "examples": {
             "trellis_front_back": "comfy-bridge multiview front.png --back back.png --submit-only",
             "trellis_four": "comfy-bridge multiview front.png --left left.png --back back.png --right right.png --submit-only",
+            "pixal3d_single": "comfy-bridge multiview front.png --engine pixal3d --submit-only",
             "pixal3d_front_back": "comfy-bridge multiview front.png --back back.png --engine pixal3d --submit-only",
             "trellis_front_back_ultratex": "comfy-bridge multiview front.png --back back.png "
             "--texture ultratex --texture-refs all --submit-only",
@@ -171,7 +180,8 @@ TASKS = {
                 "default": "trellis",
                 "help": "TRELLIS.2 for 2-4 views. Select pixal3d explicitly for 1-4 views.",
             },
-            "resolution": {"type": "int", "choices": [512, 1024], "default": 1024},
+            "resolution": {"type": "int", "choices": [512, 1024], "default": 1024,
+                           "help": "Geometry resolution also sets the atlas. 1024 gives a 2048 atlas on both engines."},
             "fov": {"type": "float", "min": 1.0, "max": 170.0, "default": 20.0,
                     "help": "Pixal3D horizontal field of view in degrees."},
             "seed": SEED,
@@ -250,19 +260,23 @@ TASKS = {
             "Both engines use the same direction flags in any order. Omit missing view flags. "
             "Use one PNG, JPEG or WebP per direction, 32-4096 px per side. No grids or duplicate files. "
             "Match the subject, pose, scale and framing.",
-            "For 2-4 views the worker centers each rectangle on a square matching its longer side, "
-            "without cropping or resizing. Square images need no padding. UltraTex references use the same padding.",
+            "For 2-4 views keep the original aspect ratio and let the worker pad each rectangle. "
+            "It centers the image on a square matching its longer side without cropping or resizing. "
+            "Square images need no padding. UltraTex references use the same padding.",
             "Transparent images get transparent padding. TRELLIS.2 removes opaque backgrounds first. "
-            "Pixal3D multiview skips background removal and composites alpha over black. "
-            "Pixal3D rectangles require transparent images or a black background. "
-            "Only opaque rectangles with a black background get black padding.",
+            "A transparent border on an opaque image can make TRELLIS.2 skip background removal.",
+            "For 2-4 Pixal3D views use transparent cutouts or a black background. "
+            "The worker composites alpha over black and rejects opaque rectangles with nonblack backgrounds. "
+            "Padding alone leaves the background in place.",
+            "With front alone Pixal3D accepts opaque rectangles, uses alpha or removes the background, "
+            "then crops the foreground automatically.",
             "Check info.view_padding for padded directions and original sizes. Older workers may require square images.",
-            "Pixal3D also accepts front alone, including a rectangular image, with automatic foreground cropping.",
             "All supplied views guide geometry. " + TEXTURE_RULE,
             FACE_RULE,
             "TRELLIS.2 presets use 512 for preview and 1024 for all others.",
             "FOV is for Pixal3D.",
-            "TRELLIS.2 uses a 1024 atlas at 512 and 2048 at 1024. Pixal3D always uses 1024 with a 2048 atlas.",
+            "Multiview has no --atlas flag. At resolution 1024 both engines use a 2048 atlas. "
+            "TRELLIS.2 at 512 uses a 1024 atlas. Pixal3D requires resolution 1024.",
         ],
     },
     "transition": {
@@ -467,18 +481,25 @@ def add_inputs(parser, task):
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
-    if task == "multiview":
+    if task in ("trellis", "multiview"):
         # Keep the example copyable even when argparse would split --submit-only.
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         examples = TASKS[task]["examples"]
+        parser.epilog = "\n".join(textwrap.fill(rule, width=78, break_on_hyphens=False)
+                                  for rule in TASKS[task]["rules"])
+    if task == "trellis":
+        parser.description = (
+            "For facial features or fine patterns on gear, try a 2K texture atlas\n"
+            + examples["character_or_fine_detail"]
+        )
+    elif task == "multiview":
         parser.description = (
             "TRELLIS.2 (default), front and back\n" + examples["trellis_front_back"]
             + "\nTRELLIS.2, four views\n" + examples["trellis_four"]
-            + "\nPixal3D, same input format\n" + examples["pixal3d_front_back"]
+            + "\nPixal3D, one image\n" + examples["pixal3d_single"]
+            + "\nPixal3D, front and back\n" + examples["pixal3d_front_back"]
             + "\nUse both images for UltraTex too\n" + examples["trellis_front_back_ultratex"]
         )
-        parser.epilog = "\n".join(textwrap.fill(rule, width=78, break_on_hyphens=False)
-                                  for rule in TASKS[task]["rules"])
 
 
 def invalid(message, field=None):

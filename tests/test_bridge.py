@@ -533,6 +533,25 @@ class BridgeTests(unittest.TestCase):
                 for key in ("quality", "resolution", "atlas", "engine", "fov", "seed", "texture"):
                     self.assertEqual(result.get(key), original.get(key))
 
+    def test_fine_detail_example_overrides_only_the_atlas(self):
+        self.enable_presets()
+        tasks = self.invoke("capabilities")["data"]["tasks"]
+        example = tasks["trellis"]["examples"]["character_or_fine_detail"]
+        self.assertIn("--quality high --atlas 2048", example)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            parser().parse_args(["trellis", "--help"])
+        self.assertIn(example, out.getvalue().splitlines())
+        single = self.mesh_commands()[0]
+        default = self.mesh_prompt(single)
+        self.assertEqual(default["atlas"], 1024)
+        with contextlib.chdir(self.root):
+            self.call(*example.split()[1:])
+        prompted = self.server.prompt["1"]["inputs"]
+        self.assertEqual(prompted["atlas"], 2048)
+        for key in ("quality", "resolution", "faces", "texture", "seed"):
+            self.assertEqual(prompted[key], default[key])
+
     def test_explicit_settings_without_preset(self):
         self.enable_presets()
         single, multi, _, _ = self.mesh_commands()
@@ -904,6 +923,7 @@ class BridgeTests(unittest.TestCase):
         help_text = " ".join(out.getvalue().split())
         self.assertIn(example, out.getvalue().splitlines())
         self.assertIn(task["examples"]["trellis_four"], out.getvalue().splitlines())
+        self.assertIn(task["examples"]["pixal3d_single"], out.getvalue().splitlines())
         self.assertIn(task["examples"]["pixal3d_front_back"], out.getvalue().splitlines())
         self.assertIn("Omit missing view flags", help_text)
         self.assertIn("UltraTex uses only the front image", help_text)
@@ -942,7 +962,10 @@ class BridgeTests(unittest.TestCase):
             parser().parse_args(["multiview", "--help"])
         help_text = " ".join(out.getvalue().split())
         for guidance in ("without cropping or resizing", "removes opaque backgrounds first",
-                         "transparent images or a black background", "info.view_padding",
+                         "Transparent images get transparent padding", "no --atlas flag",
+                         "both engines use a 2048 atlas",
+                         "For 2-4 Pixal3D views use transparent cutouts or a black background",
+                         "With front alone Pixal3D accepts opaque rectangles", "info.view_padding",
                          "Older workers may require square images"):
             self.assertIn(guidance, help_text)
 
@@ -985,6 +1008,7 @@ class BridgeTests(unittest.TestCase):
                 (self.root / (view + ".png")).write_bytes(view.encode())
             for cmd, engine, views, res in (
                 (examples["trellis_four"].split()[1:-1], "trellis", {"front","left","back","right"}, 1024),
+                (examples["pixal3d_single"].split()[1:-1], "pixal3d", {"front"}, 1024),
                 (examples["pixal3d_front_back"].split()[1:-1], "pixal3d", {"front","back"}, 1024),
                 (["multiview","front.png","--right","right.png","--left","left.png","--quality","preview"],
                  "trellis", {"front","left","right"}, 512),

@@ -39,14 +39,17 @@ use one PNG, JPEG or WebP per direction (32–4096 px per side).
 Align views and match subject, pose, scale and framing. Never submit a grid
 or repeat a view.
 
-The updated worker for 1.9.0 centers each rectangular view on a square matching
-its longer side without stretching or cropping. An odd extra pixel goes on
-the right or bottom. Square views and single-image jobs keep their
-existing processing. See [`info.view_padding`](docs/protocol.md#view-padding)
-for per-direction margins in the receipt.
+Keep each view's original aspect ratio and let the worker add margins.
+For 2–4 views the updated worker for 1.9.0 centers each rectangle on a square
+matching its longer side without stretching or cropping. Both engines extend
+transparent backgrounds with transparent pixels. An odd extra pixel goes on
+the right or bottom. Square views and single-image jobs keep their existing
+processing. See [`info.view_padding`](docs/protocol.md#view-padding) for
+per-direction margins in the receipt.
 
-- TRELLIS.2 uses alpha or CPU BiRefNet per view before adding transparent margins. Choose 512 or 1024 for `--resolution` and omit `--fov`.
-- Pixal3D uses 1024. Match the horizontal camera `--fov` (1–170°, default 20°). With multiple views, the worker skips background removal and subject alignment. It rejects opaque rectangles with nonblack backgrounds. Remove the background or export on black before submission. With one image, it centers a cutout using alpha or BiRefNet.
+- TRELLIS.2 uses alpha or CPU BiRefNet per view before adding transparent margins. Adding your own transparent border to an opaque image can cause TRELLIS.2 to skip background removal. Choose 512 or 1024 for `--resolution` and omit `--fov`.
+- For 2–4 Pixal3D views, use transparent cutouts or a black background. The worker skips background removal and alignment. It rejects opaque rectangles with nonblack backgrounds. Padding alone leaves the original background in place.
+- For one Pixal3D image, opaque rectangles are fine. The worker centers a cutout using alpha or BiRefNet. Pixal3D always uses 1024. Match the horizontal camera `--fov` (1–170°, default 20°).
 
 All supplied views guide geometry. UltraTex uses the same padded framing
 for its references, with the front image alone by default.
@@ -58,6 +61,18 @@ comfy-bridge multiview front.png --back back.png --texture ultratex --texture-re
 
 ## Mesh quality
 
+For single-image TRELLIS.2, choose a preset based on the asset.
+
+- Ordinary props can use the default `high` (30,000 target triangles, 1K atlas).
+- For facial features or fine painted details on gear, try `--quality high --atlas 2048`
+  (30,000 target triangles, 2K atlas). If the silhouette looks right, raise
+  the atlas size first. A rerun can change the mesh, so check the shape again.
+- When the shape also needs more detail, try `--quality max` (50,000 target triangles, 2K atlas).
+
+```sh
+comfy-bridge trellis character.png --quality high --atlas 2048 --submit-only
+```
+
 For `trellis` and `multiview`, `--quality preview|low|medium|high|max|source`
 selects 6,000, 6,000, 15,000, 30,000, 50,000 or 300,000 triangles.
 Omitting the flag selects `high`. Single-view TRELLIS.2 uses a 512 geometry
@@ -66,10 +81,14 @@ grid on `preview` and 1024 on `low`. Look up `constraints.quality_defaults` for 
 offline catalog. See the [preset table](README.md#choose-mesh-quality).
 Explicit `--faces`, `--resolution` and single-view TRELLIS.2 `--atlas`
 override their own settings in any order. The prompt keeps the preset name.
-`multiview` derives its atlas from the resolution. Pixal3D requires 1024.
+Pass only intentional overrides.
+Filling in every flag from catalog defaults can override the chosen preset.
+`multiview` has no `--atlas` flag. At `--resolution 1024` both engines
+already use a 2K atlas with `high`. Choose `max` for a larger triangle target.
+Pixal3D requires resolution 1024 even for one image.
 Use `--faces N` alone to change the triangle count while keeping the other
 `high` defaults. Use `--max-size-mb N` only for a final GLB size limit in
-decimal MB. The worker can reduce textures and geometry to fit. Inspect
+decimal MB. The worker can shrink the requested atlas and reduce geometry to fit. Inspect
 `info.size_budget` when present. Read `info.mesh.triangles` and the `model.glb`
 file's `bytes` from the receipt before reporting the final result.
 Keep `info.options.quality`, `info.workflow_version` and `info.warnings`
