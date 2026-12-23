@@ -116,7 +116,7 @@ and zero tilt. These settings leave the geometry inputs and mesh preset intact.
 | --- | --- |
 | `--texture-refs front` or `all` | Use the front image or reuse every supplied direction for texture guidance. With just one input both settings use the front. |
 | `--texture-views 6` or `10` | Select the number of internal cameras. The bridge's experimental 10-view mode adds four views to the six-view albedo pass. Metallic and roughness still use the base six. No extra uploads are needed. |
-| `--texture-tilt 0` through `60` or `auto` | Tilt the top and bottom cameras from vertical in whole degrees. `auto` chooses an angle by checking visibility on the mesh at low resolution, without an extra diffusion pass. |
+| `--texture-tilt 0` through `60` or `auto` | Tilt the top and bottom cameras from vertical in whole degrees. `auto` checks mesh visibility without an extra diffusion pass. |
 
 With front and back images, the first command uses both as UltraTex references
 and keeps the usual six cameras. The second uses four references, ten color
@@ -139,7 +139,9 @@ For a successful UltraTex pass, `info.texture.inference` records the reference
 names in `views`, the projections in `cameras`, the selected angle in `tilt`
 and automatic search results in `tilt_search` when available.
 Automatic tilt is experimental. It checks 0°, 15°, 30° and 45° on the same
-six cameras and can retain 0° when a change hurts local coverage. The search
+six cameras. Workers using `oblique-coverage-v3` recheck a proposed change
+against 0° at the requested texture resolution. If that check fails they
+keep 0° and record the decision in `tilt_search.reason`. The search
 cannot evaluate color fidelity or eliminate seams. Inspect both unlit color
 and lit material before adopting a setting. The receipt's `replay_texture_args`
 pins the selected options for the same inputs.

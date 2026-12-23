@@ -84,6 +84,9 @@ Check `info.texture.applied`, `info.texture.fallback_reason` and
 settings in `info.texture.options`. For a successful UltraTex pass inspect
 `info.texture.inference` for `views` (actual reference names), `cameras`,
 `tilt` (selected degrees) and `tilt_search` (automatic candidates when present).
+With `oblique-coverage-v3`, check `tilt_search.reason` and `selected`.
+A nonzero preliminary angle can fail the final resolution check. A return
+to 0° is a successful selection and does not warrant an automatic retry.
 Reuse `replay_texture_args` with the same input files and geometry options to pin the
 chosen angle. Check `reference_slots` for silhouette overlap when using extra views.
 Inspect both base color and the lit material at the shoulders, wrists and face.

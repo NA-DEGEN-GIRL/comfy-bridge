@@ -97,7 +97,7 @@ internal projections. The selected tilt in degrees is `info.texture.inference.ti
 For automatic tilt, inspect `info.texture.inference.tilt_search` for candidate
 metrics. No additional source uploads are required for a projection change.
 
-For workers using `oblique-coverage-v2`, `tilt_search` compares the base six
+For workers using `oblique-coverage-v3`, `tilt_search` compares the base six
 cameras at 0°, 15°, 30° and 45° before diffusion. Eight fixed oblique renders
 measure visible coverage. `near_zero` and `weak` are fractions below 0.001 and
 0.15 respectively. The second includes the first. The loss weights these
@@ -105,11 +105,26 @@ fractions 75% and 25%. Compared with the vertical baseline, a candidate must
 improve loss by more than 0.001 and keep increases in weak pixels within
 the reported 95th-percentile and worst-tile limits. Inspect `eligible`,
 `regression_p95`, `regression_max` and `reason` before manually overriding it.
-These thresholds are experimental. Scores measure geometric visibility only.
+These thresholds are experimental. Scores estimate geometric visibility only.
+
+The first pass uses a 512 px atlas and 768 px views. A nonuniform test
+pattern prevents background rejection from treating the entire silhouette
+as background. If `preliminary` is nonzero, `confirmation` compares that
+angle with vertical at the requested atlas size and 1024 px per view. It
+requires the same loss improvement, no increase in either weak or near-zero
+fractions and increases of at most 8 percentage points at the 95th percentile
+and 40 points in the worst tile. Neither check runs diffusion.
+
+| `tilt_search.reason` | Result |
+| --- | --- |
+| `no_safe_gain` | Keep 0°. The coarse scan found no qualifying improvement, so `confirmation` is null. |
+| `final_resolution_veto` | Keep 0°. Inspect `confirmation.baseline` and `confirmation.candidate` for the failed check. |
+| `confirmed_gain` | Use the confirmed angle in `selected`. |
 
 Within `info.texture.inference`, `projection` describes coverage for albedo
-and metallic/roughness at bake resolution. These are separate from the
-lower-resolution estimates in `tilt_search`. `reference_hashes` names the
+and metallic/roughness at bake resolution. Actual bakes can suppress
+background-colored pixels at depth edges, so map measurements can differ
+from each other and from the estimates in `tilt_search`. `reference_hashes` names the
 conditioned images. `reference_slots` maps subject directions to the renderer's
 camera slots, including silhouette IoU for extra images. The native slot named
 `right` sees the subject's left from +X. Supply the subject's left to the CLI's
