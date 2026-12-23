@@ -4,6 +4,7 @@
     "inputs": {
       "file": "",
       "quality": "high",
+      "texture": "auto",
       "faces": 30000,
       "resolution": 1024,
       "atlas": 1024,

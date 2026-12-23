@@ -390,6 +390,7 @@ h3 {
   font-size: 13px;
   color: #b4c2c6;
   word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .model {
   font-size: 18px;

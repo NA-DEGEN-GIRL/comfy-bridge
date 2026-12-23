@@ -272,7 +272,8 @@ class BridgeTests(unittest.TestCase):
         self.server.job = receipt()
         self.server.job["info"] = {
             "workflow_version": "fixture-v1",
-            "options": {"quality": "low", "faces": 6000, "max_size_mb": 2.5},
+            "options": {"quality": "low", "faces": 6000, "max_size_mb": 2.5, "texture": "auto"},
+            "texture": {"requested": "auto", "applied": "native", "fallback_reason": "fixture"},
             "size_budget": {"max_bytes": 2500000, "final_bytes": len(CONTENT), "met": True},
             "warnings": ["Example warning"],
         }
@@ -280,7 +281,8 @@ class BridgeTests(unittest.TestCase):
         self.call("doctor")
         self.call("status", RID)
         for _ in range(2):
-            self.call("fetch", RID, "--out", str(self.root))
+            result = self.call("fetch", RID, "--out", str(self.root))
+            self.assertEqual(result["data"]["info"], self.server.job["info"])
         self.assertTrue(all(header is None for _, _, header in self.server.calls))
         self.assertEqual(sum(path == "view" for _, path, _ in self.server.calls), 1)
         self.assertEqual((self.root / RID / "test.bin").read_bytes(), CONTENT)
@@ -423,12 +425,14 @@ class BridgeTests(unittest.TestCase):
         for name, task in tasks.items():
             inputs = task["inputs"]
             if name not in ("trellis", "multiview"):
-                self.assertTrue({"quality", "faces", "max_size_mb"}.isdisjoint(inputs))
+                self.assertTrue({"quality", "faces", "max_size_mb", "texture"}.isdisjoint(inputs))
                 continue
-            for key in ("quality", "faces", "max_size_mb"):
+            for key in ("quality", "faces", "max_size_mb", "texture"):
                 self.assertEqual(inputs[key]["cli"], "--" + key.replace("_", "-"))
                 self.assertFalse(inputs[key]["required"])
             self.assertEqual(inputs["quality"]["default"], "high")
+            self.assertEqual(inputs["texture"]["default"], "auto")
+            self.assertEqual(inputs["texture"]["choices"], ["auto", "ultratex", "native"])
             self.assertEqual(inputs["faces"]["default"], 30000)
             self.assertEqual(inputs["resolution"]["default"], 1024)
             self.assertIsNone(inputs["max_size_mb"]["default"])
@@ -449,6 +453,8 @@ class BridgeTests(unittest.TestCase):
             for key, count in presets.items():
                 self.assertIn(f"{key}={count}", help_text)
             self.assertIn("1000 to 300000", help_text)
+            self.assertIn("--texture {auto,ultratex,native}", help_text)
+            self.assertIn("info.texture.applied", help_text)
             self.assertIn("--max-size-mb", help_text)
             self.assertIn("decimal MB", help_text)
             self.assertIn("selects high", help_text)
@@ -486,6 +492,7 @@ class BridgeTests(unittest.TestCase):
         fields = {
             "faces": ["INT", {"min": 1000, "max": 300000}],
             "quality": [["preview", "low", "medium", "high", "max", "source"], {"default": "high"}],
+            "texture": [["auto", "ultratex", "native"], {"default": "auto"}],
             "max_size_mb": ["FLOAT", {"min": 0, "max": 1000000}],
         }
         self.server.node_info = {"input": {"optional": fields}}
@@ -496,6 +503,7 @@ class BridgeTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 original = self.mesh_prompt(cmd)
                 self.assertEqual(original["quality"], "high")
+                self.assertEqual(original["texture"], "auto")
                 self.assertEqual(original["faces"], 30000)
                 self.assertNotIn("max_size_mb", original)
                 self.assertEqual(original["resolution"], 1024)
@@ -504,7 +512,7 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(set(result), set(original))
                 self.assertIs(type(result["faces"]), int)
                 self.assertEqual(result["faces"], custom)
-                for key in ("quality", "resolution", "atlas", "engine", "fov", "seed"):
+                for key in ("quality", "resolution", "atlas", "engine", "fov", "seed", "texture"):
                     self.assertEqual(result.get(key), original.get(key))
 
     def test_explicit_settings_without_preset(self):
@@ -547,6 +555,7 @@ class BridgeTests(unittest.TestCase):
                     self.assertEqual(constraints["quality_defaults"][preset], expected)
                     self.assertEqual({k: result[k] for k in expected}, expected)
                     self.assertEqual(result["quality"], preset)
+                    self.assertEqual(result["texture"], "auto")
                     self.assertEqual(result["seed"], 42)
                     self.assertNotIn("max_size_mb", result)
 
@@ -610,6 +619,57 @@ class BridgeTests(unittest.TestCase):
             }
             self.call(*cmd)
             self.assertEqual(self.server.prompt["1"]["inputs"]["quality"], "low")
+
+    def test_texture_modes_are_independent_of_mesh_and_size_settings(self):
+        self.enable_presets()
+        for cmd in self.mesh_commands():
+            for mode in ("auto", "ultratex", "native"):
+                with self.subTest(cmd=cmd, mode=mode):
+                    result = self.mesh_prompt(
+                        cmd, "--texture", mode, "--quality", "max", "--faces", "7900",
+                        "--max-size-mb", "2.25", "--seed", "17",
+                    )
+                    self.assertEqual(result["texture"], mode)
+                    self.assertEqual((result["quality"], result["faces"]), ("max", 7900))
+                    self.assertEqual((result["resolution"], result["seed"]), (1024, 17))
+                    self.assertEqual(result.get("atlas"), 2048 if cmd[0] == "trellis" else None)
+                    self.assertEqual(result["max_size_mb"], 2.25)
+
+    def test_texture_schema_before_upload_and_legacy_auto(self):
+        self.enable_presets()
+        schema = self.server.node_info["input"]
+        del schema["optional"]["texture"]
+        for cmd in self.mesh_commands():
+            self.assertNotIn("texture", self.mesh_prompt(cmd))
+            self.assertNotIn("texture", self.mesh_prompt(cmd, "--texture", "auto"))
+        cmd = self.mesh_commands()[0]
+        for mode, field in (
+            ("ultratex", None),
+            ("native", None),
+            ("auto", []),
+            ("auto", [["native"]]),
+            ("ultratex", ["INT"]),
+            ("native", ["COMBO", {"options": ["auto"]}]),
+        ):
+            with self.subTest(mode=mode, field=field):
+                self.server.calls.clear()
+                schema["required"] = {"texture": field} if field is not None else {}
+                failure = self.call(*cmd, "--texture", mode, "--submit-only", expected=3)
+                self.assertEqual(failure["error"]["code"], "NODE_INCOMPATIBLE")
+                self.assertEqual(failure["error"]["field"], "texture")
+                self.assertEqual(failure["data"], {"submitted": False})
+                self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+        for field in (["STRING"], ["COMBO", {"options": ["ultratex"]}]):
+            schema["required"] = {"texture": field}
+            self.assertEqual(self.mesh_prompt(cmd, "--texture", "ultratex")["texture"], "ultratex")
+
+    def test_invalid_texture_modes_never_dial(self):
+        for cmd in self.mesh_commands():
+            failure = self.call(*cmd, "--texture", "off", expected=2)
+            self.assertEqual(failure["error"]["code"], "USAGE")
+            self.assertEqual(failure["data"], {"submitted": False})
+        self.call("rig", RID, "--texture", "auto", expected=2)
+        self.assertFalse(self.server.calls)
 
     def test_size_limit_only_sent_when_requested(self):
         self.enable_presets()
@@ -1024,6 +1084,18 @@ class GalleryTests(unittest.TestCase):
         ):
             self.assertEqual(self.get(path)[0], 404)
         self.assertNotEqual(self.get("/api/jobs", method="POST")[0], 200)
+
+    def test_gallery_keeps_texture_provenance(self):
+        job = receipt()
+        job["task"] = "multiview"
+        job["info"] = {
+            "texture": {"requested": "auto", "applied": "ultratex"},
+            "options": {"texture": "auto"},
+        }
+        self.record.write_text(json.dumps(job), encoding="utf-8")
+        status, _, data = self.get("/api/jobs")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["items"][0]["info"], job["info"])
 
     def test_integrity_checked_on_each_read(self):
         self.assertEqual(self.get(self.path)[0], 200)

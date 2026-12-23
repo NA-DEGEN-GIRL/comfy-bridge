@@ -8,6 +8,7 @@
       "right": "right.png",
       "engine": "pixal3d",
       "quality": "high",
+      "texture": "auto",
       "faces": 30000,
       "resolution": 1024,
       "fov": 20.0,

@@ -49,6 +49,35 @@ does not identify a preset. When present, `info.workflow_version` is a
 version string and `info.warnings` is a list of strings. Fetch keeps
 the full worker receipt, including these fields.
 
+## Texture selection
+
+Starting with CLI 1.5.0, both mesh prompts include `texture` with a default
+of `"auto"`. The [mesh settings above](#triangle-targets) apply independently
+of this field. Both `Comfy3D_trellis` and `Comfy3D_multiview` should expose
+`texture` as a string or choice list accepting `auto`, `ultratex` and `native`.
+The CLI checks the selected mode before uploading. If a legacy node has no
+`texture` input, auto omits the field and leaves the material to the worker.
+Other unsupported selections return `NODE_INCOMPATIBLE` and
+`data.submitted: false`. The client never retries the prompt.
+
+The worker uses the front image for the UltraTex pass. In auto mode it
+reads `<worker-root>/.private/texture-default` on the worker host. This
+optional text file contains `native` or `ultratex`. An absent file selects
+UltraTex. If the pass fails in auto mode, the worker can retain the native
+material with a warning. Explicit modes override the file.
+The `ultratex` mode requires the pass to succeed.
+The `native` mode bypasses it. The mesh engine, preset and final GLB size
+limit apply in all three modes.
+
+For a completed job, `info.options.texture` and `info.texture.requested`
+record the requested mode. `info.texture.applied` identifies the delivered
+material as `ultratex` or `native`. Check `info.texture.fallback_reason` and
+`info.warnings` when present. The worker can also record `seconds`, `atlas`
+and `final_atlas` in `info.texture`. Successful UltraTex exports carry
+`"UltraTex"` at `asset.extras.comfy_bridge.texture` in the GLB. Preserve
+the receipt for provenance, as later exports can discard metadata.
+Missing fields on a legacy receipt leave the texture method unconfirmed.
+
 ## Final GLB size limit
 
 Both mesh commands accept `--max-size-mb`. When omitted, the CLI leaves

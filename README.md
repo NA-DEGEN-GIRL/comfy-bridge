@@ -89,9 +89,36 @@ Always check the ID on `SUBMISSION_UNKNOWN` or `JOB_EXISTS` before resubmitting.
 
 Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the eight worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
 
+## Choose the texture pass
+
+CLI 1.5.0 defaults to `--texture auto` for `trellis` and `multiview`,
+including single-image Pixal3D. UltraTex uses the front image as its
+reference, even when the mesh engine receives multiple views.
+
+| Option | Result |
+| --- | --- |
+| **`--texture auto`** | Follow the worker default, normally UltraTex. If the texture pass fails, keep the native material and report a warning. |
+| `--texture ultratex` | Require UltraTex. The job fails if it cannot be applied. |
+| `--texture native` | Skip UltraTex and keep the material from the selected mesh engine. |
+
+```sh
+comfy-bridge trellis front.png --out ./experiments
+comfy-bridge trellis front.png --texture native --out ./experiments
+comfy-bridge multiview front.png --engine pixal3d --texture ultratex --out ./experiments
+```
+
+Look for `info.texture.applied` in `receipt.json` to confirm which material
+the worker delivered. Check `info.texture.fallback_reason` and `info.warnings`
+when present. To switch all auto jobs to native, a worker operator can set
+`<worker-root>/.private/texture-default` to `native`. Explicit modes override
+that setting. Older workers can still run in auto mode without reporting
+texture provenance. See the [compatibility details](docs/protocol.md#texture-selection).
+Keep receipts with experimental outputs and check the licenses for the
+models and weights involved before using assets in a release.
+
 ## Choose mesh quality
 
-CLI 1.4.0 uses **`high` by default** for both mesh commands, including when
+Since CLI 1.4.0, both mesh commands use **`high` by default**, including when
 only `--faces` is supplied. This changes the defaults and the preset values
 from 1.3.0. Each explicit flag overrides only its own setting. The pairs
 below show **geometry resolution / texture atlas size**.
@@ -150,7 +177,7 @@ comfy-bridge gallery --root ./assets
 Open the loopback URL in the JSON response. Use `--listen-port 0` to request a free port. The server stays in the foreground until Ctrl+C. The one-time setup fetches Three.js 0.180.0 from npm and verifies its pinned SHA-512. You can use `gallery --archive PATH_TO_TGZ` for an offline installation. The renderer, scripts, and model files stay local during viewing.
 
 - Use the task filters to find a run. Select two models to rotate and zoom them together. Compare motion at the same elapsed time, or jump to the first clip, the generated middle and the last clip. Playback uses SOMA joint data from the job.
-- A run shows input thumbnails when supplied, its model, time, counts, example command, and original downloads. Example paths are placeholders. The receipt records the actual options. Refresh after fetching additional jobs into the same folder.
+- A run shows input thumbnails when supplied, its model, time, counts, example command, and original downloads. Mesh jobs show the requested and applied materials and any fallback reason recorded by the worker. Example paths are placeholders. The receipt records the actual options. Refresh after fetching additional jobs into the same folder.
 - Each immediate child directory needs a completed `receipt.json` and all files listed in it. Incomplete jobs are skipped. Only listed artifacts, their receipts, and optional gallery annotations are routed. Each artifact is verified against its receipt again on read.
 - Keep the folder private. The viewer accepts requests on IPv4 loopback only. Other programs on that computer can access the visible results. It has no upload, execution, or deletion endpoint.
 
@@ -158,7 +185,7 @@ Open the loopback URL in the JSON response. Use `--listen-port 0` to request a f
 
 **One image with Pixal3D.** Use `comfy-bridge multiview art.png --engine pixal3d --submit-only` with a gateway that supports single-image Pixal3D. Supplying only the front image selects the single-image checkpoint. Each side may be 32–4096 px. The worker uses the alpha channel when present or runs BiRefNet on opaque images. It centers the foreground with a 1.1 crop factor. Check `conditioned-front.png` for lost detail along with the original input thumbnail. For a comparison, pass the same original to `comfy-bridge trellis art.png --resolution 1024 --submit-only`.
 
-**Multiple views.** Pass matched square views of one object, with the same scale and framing, on transparent or black backgrounds. Use 32–4096 px images. Front is mandatory. Supply one or more of left, back and right, at 90°, 180° and 270° around the object. Left is the subject’s left side. With Y up and the object facing +Z, this puts the camera at +X. Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with the matching camera FOV in degrees (default 20). There is no automatic fallback. Compare held-out views and surface detail before choosing a model.
+**Multiple views.** Pass matched square views of one object, with the same scale and framing, on transparent or black backgrounds. Use 32–4096 px images. Front is mandatory. Supply one or more of left, back and right, at 90°, 180° and 270° around the object. Left is the subject’s left side. With Y up and the object facing +Z, this puts the camera at +X. Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with the matching camera FOV in degrees (default 20). The mesh engine stays fixed. Compare held-out views and surface detail before choosing a model.
 
 **Motion.** Use two completed Kimodo, GEM-X or transition job IDs. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
 

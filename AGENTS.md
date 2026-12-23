@@ -37,6 +37,19 @@ file's `bytes` from the receipt before reporting the final result.
 Keep `info.options.quality`, `info.workflow_version` and `info.warnings`
 when present. Avoid inferring a preset from a numeric target.
 
+## Texture selection
+
+For `trellis` and `multiview` the default `--texture auto` follows the worker
+setting, normally UltraTex. The texture pass uses only the front image. If it fails,
+the worker can return the native material with a warning. Use
+`--texture ultratex` to require UltraTex and `--texture native` to skip it.
+These flags leave the selected mesh engine, quality and size limits intact.
+Check `info.texture.applied`, `info.texture.fallback_reason` and
+`info.warnings` in the receipt before describing a result. Older workers
+may omit texture provenance. Never infer it from the requested mode or GLB.
+Keep experimental results separate and review the relevant model and
+weight licenses before releasing assets.
+
 ## Maintaining the client
 
 Run `python -m unittest discover -s tests -v` with Python 3.11 or newer. Keep the task catalog and API examples consistent. Preserve the single-object JSON interface, explicit transport selection, no-wake reads, no automatic POST replay and verified no-clobber downloads. Only run live tests against an authorized gateway. Publish no host settings, user-specific paths, tokens, model weights, logs or receipts. The installed CLI runs a committed snapshot. Reinstall with `python tools/install.py` after updating the checkout.

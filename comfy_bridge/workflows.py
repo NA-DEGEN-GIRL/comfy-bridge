@@ -27,7 +27,7 @@ TRELLIS_PRESETS = {
 }
 DEFAULT_QUALITY = "high"
 FACE_PRESETS = {name: values["faces"] for name, values in TRELLIS_PRESETS.items()}
-FACE_INPUTS = {
+MESH_INPUTS = {
     "quality": {
         "type": "text",
         "choices": list(FACE_PRESETS),
@@ -44,6 +44,13 @@ FACE_INPUTS = {
         "default": FACE_PRESETS[DEFAULT_QUALITY],
         "help": "Override only the triangle target",
     },
+    "texture": {
+        "type": "text",
+        "choices": ["auto", "ultratex", "native"],
+        "default": "auto",
+        "help": "auto follows the worker default (normally UltraTex) and falls back to the engine material. "
+        "ultratex requires success. native skips UltraTex.",
+    },
     "max_size_mb": {
         "type": "float",
         "min": 0.000001,
@@ -56,6 +63,10 @@ FACE_INPUTS = {
 FACE_RULE = (
     "Explicit flags override individual preset values. The preset name is preserved. "
     "Omitting --quality selects high. The final count may differ from the target."
+)
+TEXTURE_RULE = (
+    "UltraTex uses the front image. Check info.texture.applied in the receipt. "
+    "Review model licenses before release."
 )
 TRELLIS_DEFAULTS = {str(r): FACE_PRESETS[DEFAULT_QUALITY] for r in (512, 1024, 1536)}
 TASKS = {
@@ -71,7 +82,7 @@ TASKS = {
                 "default": 1024,
             },
             "seed": SEED,
-            **FACE_INPUTS,
+            **MESH_INPUTS,
         },
         "constraints": {
             "quality_defaults": TRELLIS_PRESETS,
@@ -79,6 +90,7 @@ TASKS = {
         },
         "rules": [
             FACE_RULE,
+            TEXTURE_RULE,
             "Preset resolution/atlas pairs are " + ", ".join(
                 f"{name}={p['resolution']}/{p['atlas']}" for name, p in TRELLIS_PRESETS.items()
             ) + ".",
@@ -101,7 +113,7 @@ TASKS = {
             "resolution": {"type": "int", "choices": [512, 1024], "default": 1024},
             "fov": {"type": "float", "min": 1.0, "max": 170.0, "default": 20.0},
             "seed": SEED,
-            **FACE_INPUTS,
+            **MESH_INPUTS,
         },
         "constraints": {
             "camera_azimuth_degrees": {
@@ -142,6 +154,7 @@ TASKS = {
         },
         "rules": [
             FACE_RULE,
+            TEXTURE_RULE,
             "TRELLIS.2 presets use 512 for preview and 1024 for all others.",
             "For Pixal3D, front alone selects its single-image checkpoint. A rectangular image is accepted.",
             "For multiple views supply front plus one or more of left/back/right, at 90-degree intervals.",
@@ -390,6 +403,28 @@ def check_face_support(node, target, quality=None):
         f"The worker does not advertise the {quality} preset. "
         "Update the worker to support the selected preset.",
         field="quality",
+        exit_code=3,
+    )
+
+
+def prepare_texture(node, params):
+    """Keep auto compatible with legacy nodes, but never drop an explicit override."""
+    texture = params["texture"]
+    kind, options = _node_input(node, "texture")
+    if kind is None and texture == "auto" and not any(
+        isinstance(fields, dict) and "texture" in fields
+        for fields in node["input"].values()
+    ):
+        del params["texture"]
+        return
+    choices = options.get("options") if kind == "COMBO" else kind
+    if kind == "STRING" or (isinstance(choices, list) and texture in choices):
+        return
+    raise BridgeError(
+        "NODE_INCOMPATIBLE",
+        f"The worker does not advertise support for --texture {texture}. "
+        "Update the worker to support the selected texture mode.",
+        field="texture",
         exit_code=3,
     )
 

@@ -70,6 +70,8 @@ const engine = (j) =>
       ? "Pixal3D"
       : "TRELLIS.2");
 const num = (n) => Number(n).toLocaleString("ko-KR");
+const material = (mode) =>
+  mode === "ultratex" ? "UltraTex" : mode === "native" ? "기본 재질" : null;
 const dur = (j) =>
   j.info.frames && j.info.fps
     ? (j.info.frames / j.info.fps).toFixed(2) + "초"
@@ -95,6 +97,7 @@ const pretty = (k) =>
 const sub = (j) =>
   [
     engine(j),
+    material(j.info.texture?.applied),
     dur(j) ||
       (j.info.mesh?.triangles
         ? num(j.info.mesh.triangles) + "면"
@@ -107,7 +110,7 @@ const sub = (j) =>
               : j.task === "views"
                 ? "12시점"
                 : "GLB"),
-  ].join(" · ");
+  ].filter(Boolean).join(" · ");
 let all = [],
   group = "모두",
   active,
@@ -308,6 +311,15 @@ function details(j = active) {
     row(stats, "입력", Object.keys(info.source_views).length + "개 시점");
   if (info.resolution || q.resolution)
     row(stats, "생성 해상도", num(info.resolution || q.resolution));
+  if (j.task === "trellis" || j.task === "multiview") {
+    const texture = info.texture || {};
+    const requested = texture.requested || q.texture;
+    if (requested)
+      row(stats, "재질 요청", requested === "auto" ? "자동" : material(requested) || requested);
+    row(stats, "적용된 재질", material(texture.applied) || "기록 없음");
+    if (texture.fallback_reason)
+      stats.append(create("p", "intro", "기본 재질로 전환한 이유 · " + texture.fallback_reason));
+  }
   if (m.triangles) row(stats, "삼각형", num(m.triangles) + "개");
   if (m.vertices) row(stats, "내보낸 정점", num(m.vertices) + "개");
   if (m.images)
