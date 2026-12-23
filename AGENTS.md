@@ -32,8 +32,12 @@ Omit missing flags and never duplicate a view. Use separate square images
 of the same subject with matching pose, scale and framing. Camera azimuths
 are front 0°, subject's left 90°, back 180° and subject's right 270°.
 Pixal3D accepts the same combinations and also accepts front alone.
-All supplied views guide geometry. With the usual `--texture auto` setting,
-UltraTex uses only the front image as its reference.
+All supplied views guide geometry. UltraTex uses the front image by default.
+To require UltraTex and use the same two images for its material, run
+
+```sh
+comfy-bridge multiview front.png --back back.png --engine trellis --texture ultratex --texture-refs all --submit-only
+```
 
 ## Mesh quality
 
@@ -57,13 +61,36 @@ when present. Avoid inferring a preset from a numeric target.
 ## Texture selection
 
 For `trellis` and `multiview` the default `--texture auto` follows the worker
-setting, normally UltraTex. The texture pass uses only the front image. If it fails,
+setting, normally UltraTex. If the texture pass fails,
 the worker can return the native material with a warning. Use
 `--texture ultratex` to require UltraTex and `--texture native` to skip it.
-These flags leave the selected mesh engine, quality and size limits intact.
+With `native` leave all three settings below at their defaults.
+
+| Setting | Default | When to change it |
+| --- | --- | --- |
+| `--texture-refs` | `front` | Use `all` to reference every supplied direction. With one image both modes use the front. |
+| `--texture-views` | `6` | Try `10` for experimental extra color coverage. The bridge adds four internal camera views for albedo. Metallic and roughness use six. Upload the same images. |
+| `--texture-tilt` | `0` | Tilt the top and bottom cameras 0–60 whole degrees from vertical, or use `auto` for a geometry-only visibility search. |
+
+For example, try a mesh-specific tilt while keeping the six internal cameras
+and the same single reference.
+
+```sh
+comfy-bridge trellis front.png --texture ultratex --texture-tilt auto --submit-only
+```
+
 Check `info.texture.applied`, `info.texture.fallback_reason` and
-`info.warnings` in the receipt before describing a result. Older workers
-may omit texture provenance. Never infer it from the requested mode or GLB.
+`info.warnings` in the receipt before describing a result. Read the requested
+settings in `info.texture.options`. For a successful UltraTex pass inspect
+`info.texture.inference` for `views` (actual reference names), `cameras`,
+`tilt` (selected degrees) and `tilt_search` (automatic candidates when present).
+Reuse `replay_texture_args` with the same input files and geometry options to pin the
+chosen angle. Check `reference_slots` for silhouette overlap when using extra views.
+Inspect both base color and the lit material at the shoulders, wrists and face.
+The visibility scores cannot detect incorrect color, double features or seams.
+Use the smallest change that addresses the issue and review the result before
+requesting another expensive pass.
+Older workers may omit texture provenance. Never infer it from the requested mode or GLB.
 Keep experimental results separate and review the relevant model and
 weight licenses before releasing assets.
 

@@ -60,14 +60,26 @@ The CLI checks the selected mode before uploading. If a legacy node has no
 Other unsupported selections return `NODE_INCOMPATIBLE` and
 `data.submitted: false`. The client never retries the prompt.
 
-The worker uses the front image for the UltraTex pass. In auto mode it
-reads `<worker-root>/.private/texture-default` on the worker host. This
+In auto mode the worker reads `<worker-root>/.private/texture-default`. This
 optional text file contains `native` or `ultratex`. An absent file selects
 UltraTex. If the pass fails in auto mode, the worker can retain the native
 material with a warning. Explicit modes override the file.
 The `ultratex` mode requires the pass to succeed.
 The `native` mode bypasses it. The mesh engine, preset and final GLB size
 limit apply in all three modes.
+
+CLI 1.6.0 checks three optional node inputs on both mesh tasks. These are
+flat prompt fields alongside `texture`. The client sends each supported
+setting, omitting a missing legacy field only when its value equals the
+default. A malformed schema or unsupported override stops the request before
+upload with `NODE_INCOMPATIBLE` and `data.submitted: false`. A nondefault
+setting with `--texture native` fails locally with `INVALID_INPUT`.
+
+| Field | Node input | Default | Meaning |
+| --- | --- | --- | --- |
+| `texture_refs` | `STRING` or choice of `front`, `all` | `front` | Primary reference alone or every supplied reference. The front is always included. |
+| `texture_views` | `INT` accepting 6 and 10 | `6` | Internal projection count. In the bridge's experimental 6+4 mode the extra four cameras contribute to albedo only. |
+| `texture_tilt` | `INT` from −1 to 60 | `0` | Whole degrees from vertical for the top and bottom cameras. The CLI accepts `auto` or 0–60. It encodes `auto` as −1 in the prompt, which requires a declared minimum of −1 or lower. |
 
 For a completed job, `info.options.texture` and `info.texture.requested`
 record the requested mode. `info.texture.applied` identifies the delivered
@@ -77,6 +89,34 @@ and `final_atlas` in `info.texture`. Successful UltraTex exports carry
 `"UltraTex"` at `asset.extras.comfy_bridge.texture` in the GLB. Preserve
 the receipt for provenance, as later exports can discard metadata.
 Missing fields on a legacy receipt leave the texture method unconfirmed.
+
+On newer workers `info.texture.options` contains `texture_refs`, `texture_views`
+and `texture_tilt`. Check `info.texture.inference.views` for the names of the
+reference images actually used and `info.texture.inference.cameras` for the
+internal projections. The selected tilt in degrees is `info.texture.inference.tilt`.
+For automatic tilt, inspect `info.texture.inference.tilt_search` for candidate
+metrics. No additional source uploads are required for a projection change.
+
+For workers using `oblique-coverage-v2`, `tilt_search` compares the base six
+cameras at 0°, 15°, 30° and 45° before diffusion. Eight fixed oblique renders
+measure visible coverage. `near_zero` and `weak` are fractions below 0.001 and
+0.15 respectively. The second includes the first. The loss weights these
+fractions 75% and 25%. Compared with the vertical baseline, a candidate must
+improve loss by more than 0.001 and keep increases in weak pixels within
+the reported 95th-percentile and worst-tile limits. Inspect `eligible`,
+`regression_p95`, `regression_max` and `reason` before manually overriding it.
+These thresholds are experimental. Scores measure geometric visibility only.
+
+Within `info.texture.inference`, `projection` describes coverage for albedo
+and metallic/roughness at bake resolution. These are separate from the
+lower-resolution estimates in `tilt_search`. `reference_hashes` names the
+conditioned images. `reference_slots` maps subject directions to the renderer's
+camera slots, including silhouette IoU for extra images. The native slot named
+`right` sees the subject's left from +X. Supply the subject's left to the CLI's
+`--left` and let the worker map it. `replay_texture_args` is an argument array
+for use with the original inputs, mesh settings and seed. In 10-view mode
+`diagonal` records the additional albedo pass. No extra references are used in
+that pass. Its conditioning image is a diagonal render of the first bake.
 
 ## Final GLB size limit
 

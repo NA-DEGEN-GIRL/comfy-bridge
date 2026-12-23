@@ -91,9 +91,8 @@ Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/
 
 ## Choose the texture pass
 
-CLI 1.5.0 defaults to `--texture auto` for `trellis` and `multiview`,
-including single-image Pixal3D. UltraTex uses the front image as its
-reference, even when the mesh engine receives multiple views.
+Both `trellis` and `multiview` default to `--texture auto`, including
+single-image Pixal3D.
 
 | Option | Result |
 | --- | --- |
@@ -107,8 +106,44 @@ comfy-bridge trellis front.png --texture native --out ./experiments
 comfy-bridge multiview front.png --engine pixal3d --texture ultratex --out ./experiments
 ```
 
+### Configure UltraTex
+
+CLI 1.6.0 lets you choose the reference images and projection cameras
+independently. By default UltraTex uses the front image, six internal cameras
+and zero tilt. These settings leave the geometry inputs and mesh preset intact.
+
+| Option | Effect |
+| --- | --- |
+| `--texture-refs front` or `all` | Use the front image or reuse every supplied direction for texture guidance. With just one input both settings use the front. |
+| `--texture-views 6` or `10` | Select the number of internal cameras. The bridge's experimental 10-view mode adds four views to the six-view albedo pass. Metallic and roughness still use the base six. No extra uploads are needed. |
+| `--texture-tilt 0` through `60` or `auto` | Tilt the top and bottom cameras from vertical in whole degrees. `auto` chooses an angle by checking visibility on the mesh at low resolution, without an extra diffusion pass. |
+
+With front and back images, the first command uses both as UltraTex references
+and keeps the usual six cameras. The second uses four references, ten color
+projections and automatic tilt. The third tests the same tilt search with a
+single image and six cameras.
+
+```sh
+comfy-bridge multiview front.png --back back.png --engine trellis --texture ultratex --texture-refs all --submit-only
+comfy-bridge multiview front.png --left left.png --back back.png --right right.png --engine trellis --texture ultratex --texture-refs all --texture-views 10 --texture-tilt auto --submit-only
+comfy-bridge trellis front.png --texture ultratex --texture-tilt auto --submit-only
+```
+
+Use `--texture ultratex` to require this pass. With `--texture auto`, the
+worker can still choose or fall back to native. With `--texture native` the
+CLI rejects nondefault UltraTex settings before connecting.
+
 Look for `info.texture.applied` in `receipt.json` to confirm which material
-the worker delivered. Check `info.texture.fallback_reason` and `info.warnings`
+the worker delivered. Inspect `info.texture.options` for the requested settings.
+For a successful UltraTex pass, `info.texture.inference` records the reference
+names in `views`, the projections in `cameras`, the selected angle in `tilt`
+and automatic search results in `tilt_search` when available.
+Automatic tilt is experimental. It checks 0°, 15°, 30° and 45° on the same
+six cameras and can retain 0° when a change hurts local coverage. The search
+cannot evaluate color fidelity or eliminate seams. Inspect both unlit color
+and lit material before adopting a setting. The receipt's `replay_texture_args`
+pins the selected options for the same inputs.
+Check `info.texture.fallback_reason` and `info.warnings`
 when present. To switch all auto jobs to native, a worker operator can set
 `<worker-root>/.private/texture-default` to `native`. Explicit modes override
 that setting. Older workers can still run in auto mode without reporting
@@ -197,8 +232,8 @@ Omit missing flags and never repeat an image. Match the subject, pose,
 scale and framing across square images with transparent or black backgrounds
 (32–4096 px). Camera azimuths are front 0°, left 90°, back 180° and right
 270°. Left is the subject’s left side (+X camera for +Z facing, Y up).
-All supplied images guide geometry. The default `--texture auto` normally runs
-UltraTex using only the front reference.
+All supplied images guide geometry. UltraTex references the front by default.
+Use [`--texture-refs all`](#configure-ultratex) to reuse every supplied direction.
 
 Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with
 the matching camera FOV in degrees (default 20). Pixal3D also accepts

@@ -421,6 +421,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_face_options_catalog_and_help(self):
         tasks = self.invoke("capabilities")["data"]["tasks"]
+        mesh_fields = {"quality", "faces", "max_size_mb", "texture", "texture_refs", "texture_views", "texture_tilt"}
         presets = {
             "preview": 6000, "low": 6000, "medium": 15000,
             "high": 30000, "max": 50000, "source": 300000,
@@ -428,14 +429,21 @@ class BridgeTests(unittest.TestCase):
         for name, task in tasks.items():
             inputs = task["inputs"]
             if name not in ("trellis", "multiview"):
-                self.assertTrue({"quality", "faces", "max_size_mb", "texture"}.isdisjoint(inputs))
+                self.assertTrue(mesh_fields.isdisjoint(inputs))
                 continue
-            for key in ("quality", "faces", "max_size_mb", "texture"):
+            for key in mesh_fields:
                 self.assertEqual(inputs[key]["cli"], "--" + key.replace("_", "-"))
                 self.assertFalse(inputs[key]["required"])
             self.assertEqual(inputs["quality"]["default"], "high")
             self.assertEqual(inputs["texture"]["default"], "auto")
             self.assertEqual(inputs["texture"]["choices"], ["auto", "ultratex", "native"])
+            self.assertEqual(inputs["texture_refs"]["choices"], ["front", "all"])
+            self.assertEqual(inputs["texture_views"]["choices"], [6, 10])
+            tilt = inputs["texture_tilt"]
+            self.assertEqual((tilt["min"], tilt["max"], tilt["special_values"]), (0, 60, ["auto"]))
+            constraints = task["constraints"]["ultratex"]
+            self.assertEqual(constraints["projection_cameras"]["10"]["metallic_roughness"], 6)
+            self.assertEqual(constraints["requires_default_settings_when"], {"texture": "native"})
             self.assertEqual(inputs["faces"]["default"], 30000)
             self.assertEqual(inputs["resolution"]["default"], 1024)
             self.assertIsNone(inputs["max_size_mb"]["default"])
@@ -457,6 +465,9 @@ class BridgeTests(unittest.TestCase):
                 self.assertIn(f"{key}={count}", help_text)
             self.assertIn("1000 to 300000", help_text)
             self.assertIn("--texture {auto,ultratex,native}", help_text)
+            self.assertIn("--texture-refs {front,all}", help_text)
+            self.assertIn("--texture-views {6,10}", help_text)
+            self.assertIn("--texture-tilt DEGREES|auto", help_text)
             self.assertIn("info.texture.applied", help_text)
             self.assertIn("--max-size-mb", help_text)
             self.assertIn("decimal MB", help_text)
@@ -673,6 +684,101 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(failure["data"], {"submitted": False})
         self.call("rig", RID, "--texture", "auto", expected=2)
         self.assertFalse(self.server.calls)
+
+    def enable_ultratex(self):
+        self.enable_presets()
+        self.server.node_info["input"]["optional"].update({
+            "texture_refs": [["front", "all"], {"default": "front"}],
+            "texture_views": ["INT", {"min": 6, "max": 10, "default": 6}],
+            "texture_tilt": ["INT", {"min": -1, "max": 60, "default": 0}],
+        })
+
+    def test_ultratex_projection_defaults_and_overrides(self):
+        self.enable_ultratex()
+        defaults = {"texture_refs": "front", "texture_views": 6, "texture_tilt": 0}
+        for cmd in self.mesh_commands():
+            prompt = self.mesh_prompt(cmd)
+            self.assertEqual({k: prompt[k] for k in defaults}, defaults)
+            for tilt, expected in (("auto", -1), ("30", 30), ("60", 60)):
+                with self.subTest(cmd=cmd, tilt=tilt):
+                    result = self.mesh_prompt(
+                        cmd, "--texture-tilt", tilt, "--texture-refs", "all",
+                        "--texture-views", "10", "--quality", "max", "--seed", "7",
+                    )
+                    self.assertEqual(result["texture"], "auto")
+                    self.assertEqual(result["texture_refs"], "all")
+                    self.assertIs(type(result["texture_views"]), int)
+                    self.assertIs(type(result["texture_tilt"]), int)
+                    self.assertEqual((result["texture_views"], result["texture_tilt"]), (10, expected))
+                    self.assertEqual((result["quality"], result["seed"]), ("max", 7))
+
+    def test_ultratex_examples_reuse_only_supplied_images(self):
+        self.enable_ultratex()
+        tasks = self.invoke("capabilities")["data"]["tasks"]
+        for key, task, views, expected in (
+            ("ultratex_auto_tilt", "trellis", ["front"], ("front", 6, -1)),
+            ("trellis_front_back_ultratex", "multiview", ["front", "back"], ("all", 6, 0)),
+            ("trellis_four_ultratex", "multiview", ["front", "left", "back", "right"], ("all", 10, -1)),
+        ):
+            with self.subTest(example=key), contextlib.chdir(self.root):
+                self.server.uploads.clear()
+                for view in views:
+                    (self.root / (view + ".png")).write_bytes(view.encode())
+                example = tasks[task]["examples"][key]
+                self.call(*example.split()[1:])
+                p = self.server.prompt["1"]["inputs"]
+                self.assertEqual(p["texture"], "ultratex")
+                self.assertEqual((p["texture_refs"], p["texture_views"], p["texture_tilt"]), expected)
+                uploads = {p["file" if task == "trellis" else view]: view.encode() for view in views}
+                self.assertEqual(self.server.uploads, uploads)
+
+    def test_invalid_ultratex_settings_are_offline(self):
+        for cmd in self.mesh_commands():
+            for flags in (
+                "--texture-views 7", "--texture-views 6.3", "--texture-refs back", "--texture-tilt -1",
+                "--texture-tilt 61", "--texture-tilt 1.5", "--texture-tilt AUTO",
+                "--texture native --texture-refs all", "--texture native --texture-views 10",
+                "--texture-tilt auto --texture native", "--texture native --texture-tilt 30",
+            ):
+                with self.subTest(cmd=cmd, flags=flags):
+                    result = self.call(*cmd, *flags.split(), expected=2)
+                    self.assertEqual(result["data"], {"submitted": False})
+                    if "native" in flags:
+                        self.assertEqual(result["error"]["code"], "INVALID_INPUT")
+                        self.assertIn("--texture ultratex", result["error"]["message"])
+        self.assertFalse(self.server.calls)
+
+    def test_ultratex_legacy_and_partial_support_before_upload(self):
+        cmd = self.mesh_commands()[1]
+        self.enable_presets()
+        result = self.mesh_prompt(
+            cmd, "--texture", "native", "--texture-views", "6",
+            "--texture-refs", "front", "--texture-tilt", "0",
+        )
+        self.assertTrue({"texture_refs", "texture_views", "texture_tilt"}.isdisjoint(result))
+        for key, value, schema in (
+            ("texture_refs", "all", None),
+            ("texture_refs", "all", [["front"]]),
+            ("texture_views", "10", None),
+            ("texture_views", "10", ["INT", {"max": 6}]),
+            ("texture_views", "10", ["STRING"]),
+            ("texture_tilt", "auto", None),
+            ("texture_tilt", "auto", ["INT"]),
+            ("texture_tilt", "auto", ["INT", {"min": 0}]),
+            ("texture_tilt", "30", ["INT", {"max": 29}]),
+            ("texture_tilt", "0", []),
+        ):
+            with self.subTest(field=key, value=value, schema=schema):
+                self.server.calls.clear()
+                self.server.node_info["input"]["required"] = {key: schema} if schema is not None else {}
+                result = self.call(*cmd, "--" + key.replace("_", "-"), value, "--submit-only", expected=3)
+                self.assertEqual(result["error"]["code"], "NODE_INCOMPATIBLE")
+                self.assertEqual(result["error"]["field"], key)
+                self.assertEqual(result["data"], {"submitted": False})
+                self.assertTrue(all(m == "GET" for m, _, _ in self.server.calls))
+        for field in (["STRING"], ["COMBO", {"options": ["front", "all"]}]):
+            self.server.node_info["input"]["required"] = {"texture_refs": field}
+            self.assertEqual(self.mesh_prompt(cmd, "--texture-refs", "all")["texture_refs"], "all")
 
     def test_size_limit_only_sent_when_requested(self):
         self.enable_presets()

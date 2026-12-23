@@ -28,6 +28,40 @@ TRELLIS_PRESETS = {
 }
 DEFAULT_QUALITY = "high"
 FACE_PRESETS = {name: values["faces"] for name, values in TRELLIS_PRESETS.items()}
+ULTRATEX_INPUTS = {
+    "texture_refs": {
+        "type": "text",
+        "choices": ["front", "all"],
+        "default": "front",
+        "help": "UltraTex reference images. all reuses every supplied direction. "
+        "With one input both modes use front.",
+    },
+    "texture_views": {
+        "type": "int",
+        "choices": [6, 10],
+        "default": 6,
+        "help": "Internal projection cameras. Experimental 10 adds four color views "
+        "to the base six. Metallic and roughness use six. No extra uploads.",
+    },
+    "texture_tilt": {
+        "type": "int",
+        "min": 0,
+        "max": 60,
+        "special_values": ["auto"],
+        "default": 0,
+        "help": "Top and bottom camera tilt from vertical in whole degrees. "
+        "auto selects by mesh visibility without extra diffusion.",
+    },
+}
+ULTRATEX_CONSTRAINTS = {
+    "requires_default_settings_when": {"texture": "native"},
+    "reference_directions": {"front": ["front"], "all": "all_supplied_directions"},
+    "projection_cameras": {
+        "6": {"color": 6, "metallic_roughness": 6},
+        "10": {"color": 10, "metallic_roughness": 6, "experimental": True},
+    },
+    "tilt_unit": "degrees_from_vertical",
+}
 MESH_INPUTS = {
     "quality": {
         "type": "text",
@@ -52,6 +86,7 @@ MESH_INPUTS = {
         "help": "auto follows the worker default (normally UltraTex) and falls back to the engine material. "
         "ultratex requires success. native skips UltraTex.",
     },
+    **ULTRATEX_INPUTS,
     "max_size_mb": {
         "type": "float",
         "min": 0.000001,
@@ -66,7 +101,11 @@ FACE_RULE = (
     "Omitting --quality selects high. The final count may differ from the target."
 )
 TEXTURE_RULE = (
-    "UltraTex uses only the front image as its reference. Check info.texture.applied in the receipt. "
+    "By default UltraTex uses only the front image. Use --texture-refs all to reuse every input. "
+    "With --texture native leave the UltraTex settings at their defaults. "
+    "Check info.texture.applied and info.texture.options in the receipt. "
+    "Under info.texture.inference inspect views (reference names), cameras, tilt (selected degrees) "
+    "and tilt_search (auto candidates). "
     "Review model licenses before release."
 )
 TRELLIS_DEFAULTS = {str(r): FACE_PRESETS[DEFAULT_QUALITY] for r in (512, 1024, 1536)}
@@ -74,6 +113,9 @@ TASKS = {
     "trellis": {
         "model": "TRELLIS.2",
         "output": "textured GLB",
+        "examples": {
+            "ultratex_auto_tilt": "comfy-bridge trellis front.png --texture ultratex --texture-tilt auto --submit-only",
+        },
         "inputs": {
             "source": IMAGE,
             "resolution": {"type": "int", "choices": [512, 1024, 1536], "default": 1024},
@@ -86,6 +128,7 @@ TASKS = {
             **MESH_INPUTS,
         },
         "constraints": {
+            "ultratex": ULTRATEX_CONSTRAINTS,
             "quality_defaults": TRELLIS_PRESETS,
             "default_faces_by_resolution": TRELLIS_DEFAULTS,
         },
@@ -105,6 +148,11 @@ TASKS = {
         "output": "GLB, model statistics and input thumbnails",
         "examples": {
             "trellis_front_back": "comfy-bridge multiview front.png --back back.png --engine trellis --submit-only",
+            "trellis_front_back_ultratex": "comfy-bridge multiview front.png --back back.png --engine trellis "
+            "--texture ultratex --texture-refs all --submit-only",
+            "trellis_four_ultratex": "comfy-bridge multiview front.png --left left.png --back back.png "
+            "--right right.png --engine trellis --texture ultratex --texture-refs all "
+            "--texture-views 10 --texture-tilt auto --submit-only",
         },
         "inputs": {
             "front": dict(IMAGE, help="Required front view at 0 degrees."),
@@ -133,6 +181,7 @@ TASKS = {
             "distinct_view_files": True,
             "match_across_views": ["subject", "pose", "scale", "framing"],
             "ultratex_reference_view": "front",
+            "ultratex": ULTRATEX_CONSTRAINTS,
             "by_engine": {
                 "pixal3d": {
                     "resolution": [1024],
@@ -323,6 +372,15 @@ def catalog():
     }
 
 
+def _tilt(value):
+    if value == "auto":
+        return value
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected auto or an integer from 0 to 60") from None
+
+
 def add_inputs(parser, task):
     inputs = TASKS[task]["inputs"]
     for name, spec in inputs.items():
@@ -341,6 +399,8 @@ def add_inputs(parser, task):
             kwargs["choices"] = spec["choices"]
         if spec["type"] == "bool":
             kwargs["action"] = argparse.BooleanOptionalAction
+        elif name == "texture_tilt":
+            kwargs.update(type=_tilt, metavar="DEGREES|auto")
         else:
             kwargs["type"] = {"int": int, "float": float}.get(spec["type"], str)
         if "min" in spec:
@@ -368,7 +428,11 @@ def add_inputs(parser, task):
     if task == "multiview":
         # Keep the example copyable even when argparse would split --submit-only.
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
-        parser.description = "Front and back only\n" + TASKS[task]["examples"]["trellis_front_back"]
+        examples = TASKS[task]["examples"]
+        parser.description = (
+            "Front and back only\n" + examples["trellis_front_back"]
+            + "\nUse both images for UltraTex too\n" + examples["trellis_front_back_ultratex"]
+        )
         parser.epilog = "\n".join(textwrap.fill(rule, width=78, break_on_hyphens=False)
                                   for rule in TASKS[task]["rules"])
 
@@ -425,25 +489,39 @@ def check_face_support(node, target, quality=None):
 
 
 def prepare_texture(node, params):
-    """Keep auto compatible with legacy nodes, but never drop an explicit override."""
-    texture = params["texture"]
-    kind, options = _node_input(node, "texture")
-    if kind is None and texture == "auto" and not any(
-        isinstance(fields, dict) and "texture" in fields
-        for fields in node["input"].values()
-    ):
-        del params["texture"]
-        return
-    choices = options.get("options") if kind == "COMBO" else kind
-    if kind == "STRING" or (isinstance(choices, list) and texture in choices):
-        return
-    raise BridgeError(
-        "NODE_INCOMPATIBLE",
-        f"The worker does not advertise support for --texture {texture}. "
-        "Update the worker to support the selected texture mode.",
-        field="texture",
-        exit_code=3,
-    )
+    """Omit missing legacy defaults while refusing unsupported overrides before upload."""
+    for key in ("texture", *ULTRATEX_INPUTS):
+        spec, value = MESH_INPUTS[key], params[key]
+        if value == spec["default"] and not any(
+            isinstance(fields, dict) and key in fields for fields in node["input"].values()
+        ):
+            del params[key]
+            continue
+        kind, options = _node_input(node, key)
+        if spec["type"] == "int":
+            # Only send the auto sentinel to workers which explicitly support it.
+            wire_value = -1 if value == "auto" else value
+            lo = options.get("min", 0)
+            hi = options.get("max", wire_value)
+            if (
+                kind == "INT"
+                and type(lo) in (int, float)
+                and type(hi) in (int, float)
+                and lo <= wire_value <= hi
+            ):
+                params[key] = wire_value
+                continue
+        else:
+            choices = options.get("options") if kind == "COMBO" else kind
+            if kind == "STRING" or (isinstance(choices, list) and value in choices):
+                continue
+        raise BridgeError(
+            "NODE_INCOMPATIBLE",
+            f"The worker does not advertise support for --{key.replace('_', '-')} {value}. "
+            "Update the worker to support the selected texture settings.",
+            field=key,
+            exit_code=3,
+        )
 
 
 def check_size_support(node, limit):
@@ -537,8 +615,17 @@ def validate(args):
         if key == "max_size_mb":
             if not math.isfinite(value) or value < spec["min"]:
                 invalid("--max-size-mb requires a finite decimal MB limit of at least one byte.", key)
-        elif "min" in spec and not spec["min"] <= value <= spec["max"]:
+        elif (
+            "min" in spec
+            and value not in spec.get("special_values", ())
+            and not spec["min"] <= value <= spec["max"]
+        ):
             invalid(f"{key} must be from {spec['min']} to {spec['max']}.", key)
+        if key in ULTRATEX_INPUTS and args.texture == "native" and value != spec["default"]:
+            invalid(
+                f"--{key.replace('_', '-')} {value} requires --texture auto or --texture ultratex.",
+                key,
+            )
         if (
             "max_chars" in spec
             and (value or "default" not in spec)
