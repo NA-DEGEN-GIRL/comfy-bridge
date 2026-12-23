@@ -753,6 +753,10 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.invoke("recent")["data"]["attempts"], [])
 
     def test_trellis_front_back_example_and_uploads(self):
+        single = io.StringIO()
+        with contextlib.redirect_stdout(single), self.assertRaises(SystemExit):
+            parser().parse_args(["trellis", "--help"])
+        self.assertIn("comfy-bridge multiview --help", " ".join(single.getvalue().split()))
         task = self.invoke("capabilities")["data"]["tasks"]["multiview"]
         self.assertTrue(task["inputs"]["front"]["required"])
         self.assertTrue(task["inputs"]["front"]["positional"])

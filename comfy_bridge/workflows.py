@@ -90,6 +90,8 @@ TASKS = {
             "default_faces_by_resolution": TRELLIS_DEFAULTS,
         },
         "rules": [
+            "Use trellis for one image. For 2-4 matched images see comfy-bridge multiview --help "
+            "and select --engine trellis. Front and back alone are enough.",
             FACE_RULE,
             TEXTURE_RULE,
             "Preset resolution/atlas pairs are " + ", ".join(
