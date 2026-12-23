@@ -278,6 +278,8 @@ class GalleryHandler(BaseHTTPRequestHandler):
             return self.fail(404)
         with file.open("rb") as stream:
             if digest and hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                # Windows clients may replace a stale file as soon as they see the 409.
+                stream.close()
                 return self.fail(409)
             stream.seek(0)
             mime = MIME.get(file.suffix.lower(), "application/octet-stream")
