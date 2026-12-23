@@ -137,8 +137,8 @@ TASKS = {
             "default_faces_by_resolution": TRELLIS_DEFAULTS,
         },
         "rules": [
-            "Use trellis for one image. For 2-4 matched images see comfy-bridge multiview --help "
-            "and select --engine trellis. Front and back alone are enough.",
+            "Use trellis for one image. For 2-4 matched images see comfy-bridge multiview --help. "
+            "TRELLIS.2 is the default. Front and back alone are enough.",
             FACE_RULE,
             TEXTURE_RULE,
             "Preset resolution/atlas pairs are " + ", ".join(
@@ -148,11 +148,13 @@ TASKS = {
         ],
     },
     "multiview": {
-        "model": "Pixal3D single image or matched views with Pixal3D or TRELLIS.2",
+        "model": "TRELLIS.2 matched views by default, or Pixal3D with --engine pixal3d",
         "output": "GLB, model statistics and input thumbnails",
         "examples": {
-            "trellis_front_back": "comfy-bridge multiview front.png --back back.png --engine trellis --submit-only",
-            "trellis_front_back_ultratex": "comfy-bridge multiview front.png --back back.png --engine trellis "
+            "trellis_front_back": "comfy-bridge multiview front.png --back back.png --submit-only",
+            "trellis_four": "comfy-bridge multiview front.png --left left.png --back back.png --right right.png --submit-only",
+            "pixal3d_front_back": "comfy-bridge multiview front.png --back back.png --engine pixal3d --submit-only",
+            "trellis_front_back_ultratex": "comfy-bridge multiview front.png --back back.png "
             "--texture ultratex --texture-refs all --submit-only",
             "trellis_four_ultratex": "comfy-bridge multiview front.png --left left.png --back back.png "
             "--right right.png --engine trellis --texture ultratex --texture-refs all "
@@ -160,16 +162,18 @@ TASKS = {
         },
         "inputs": {
             "front": dict(IMAGE, help="Required front view at 0 degrees."),
-            "left": dict(IMAGE, default="", help="Subject's left at 90 degrees."),
+            "left": dict(IMAGE, default="", help="Subject's left at 90 degrees. A character faces screen left."),
             "back": dict(IMAGE, default="", help="Back at 180 degrees. Front and back alone are enough."),
-            "right": dict(IMAGE, default="", help="Subject's right at 270 degrees."),
+            "right": dict(IMAGE, default="", help="Subject's right at 270 degrees. A character faces screen right."),
             "engine": {
                 "type": "text",
                 "choices": ["trellis", "pixal3d"],
-                "required_flag": True,
+                "default": "trellis",
+                "help": "TRELLIS.2 for 2-4 views. Select pixal3d explicitly for 1-4 views.",
             },
             "resolution": {"type": "int", "choices": [512, 1024], "default": 1024},
-            "fov": {"type": "float", "min": 1.0, "max": 170.0, "default": 20.0},
+            "fov": {"type": "float", "min": 1.0, "max": 170.0, "default": 20.0,
+                    "help": "Pixal3D horizontal field of view in degrees."},
             "seed": SEED,
             **MESH_INPUTS,
         },
@@ -183,6 +187,8 @@ TASKS = {
             "image_side_pixels": [32, 4096],
             "square_required_for_multiple_views": True,
             "distinct_view_files": True,
+            "view_format": "One file per direction. Use named flags in any order. No grids or turntable sheets.",
+            "side_convention": "Subject's left and right. A character in --left faces screen left.",
             "match_across_views": ["subject", "pose", "scale", "framing"],
             "ultratex_reference_view": "front",
             "ultratex": ULTRATEX_CONSTRAINTS,
@@ -197,6 +203,7 @@ TASKS = {
                     "default_faces_by_resolution": {"1024": FACE_PRESETS[DEFAULT_QUALITY]},
                     "views": [1, 2, 3, 4],
                     "single_image": "Dedicated checkpoint, alpha or BiRefNet, centered crop",
+                    "multiple_images": "Alpha over black. No automatic background removal or recentering.",
                 },
                 "trellis": {
                     "resolution": [512, 1024],
@@ -210,17 +217,20 @@ TASKS = {
                     },
                     "views": [2, 3, 4],
                     "at_least_one_of": ["left", "back", "right"],
+                    "multiple_images": "Alpha cutout or CPU BiRefNet for each opaque view.",
                     "ignored_default_only": {"fov": 20},
                 },
             },
         },
         "rules": [
-            "TRELLIS.2 takes 2-4 views here. Supply front and any one or more of --left, --back, --right.",
-            "Omit missing view flags. Never repeat an image to fill a slot.",
-            "Use the trellis command for a single TRELLIS.2 image.",
-            "Pixal3D accepts 1-4 views. Front alone selects its single-image checkpoint and may be rectangular.",
-            "For multiple views use square images of the same subject in the same pose, scale and framing "
-            "on transparent or black backgrounds. Left is the subject's left (+X camera for +Z facing, Y up).",
+            "TRELLIS.2 is the default. Supply front and any one or more of --left, --back, --right. "
+            "For a single TRELLIS.2 image use comfy-bridge trellis front.png.",
+            "Both engines use the same direction flags in any order. Omit missing view flags. "
+            "Use one square PNG, JPEG or WebP per direction, 32-4096 px per side. No grids or duplicate files. "
+            "Match the subject, pose, scale and framing.",
+            "TRELLIS.2 uses alpha or removes the background per image. Pixal3D multiview keeps the supplied "
+            "framing and composites alpha over black. Prefer transparent PNGs or black backgrounds.",
+            "Pixal3D also accepts front alone, including a rectangular image, with automatic foreground cropping.",
             "All supplied views guide geometry. " + TEXTURE_RULE,
             FACE_RULE,
             "TRELLIS.2 presets use 512 for preview and 1024 for all others.",
@@ -435,7 +445,9 @@ def add_inputs(parser, task):
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         examples = TASKS[task]["examples"]
         parser.description = (
-            "Front and back only\n" + examples["trellis_front_back"]
+            "TRELLIS.2 (default), front and back\n" + examples["trellis_front_back"]
+            + "\nTRELLIS.2, four views\n" + examples["trellis_four"]
+            + "\nPixal3D, same input format\n" + examples["pixal3d_front_back"]
             + "\nUse both images for UltraTex too\n" + examples["trellis_front_back_ultratex"]
         )
         parser.epilog = "\n".join(textwrap.fill(rule, width=78, break_on_hyphens=False)
@@ -678,7 +690,8 @@ def validate(args):
         params[key] = value
     if args.cmd == "multiview":
         if args.engine == "trellis" and len(uploads) < 2:
-            invalid("Provide a second view or use the trellis command for one image.")
+            invalid("TRELLIS.2 multiview needs front and at least one of --left, --back or --right. "
+                    "For one image use comfy-bridge trellis FRONT, or select --engine pixal3d explicitly.")
         if len({path.resolve() for path in uploads.values()}) != len(uploads):
             invalid("Use a distinct image for each direction.")
         if args.engine == "pixal3d" and params["resolution"] != 1024:

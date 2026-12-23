@@ -881,6 +881,9 @@ class BridgeTests(unittest.TestCase):
             parser().parse_args(["trellis", "--help"])
         self.assertIn("comfy-bridge multiview --help", " ".join(single.getvalue().split()))
         task = self.invoke("capabilities")["data"]["tasks"]["multiview"]
+        self.assertEqual(task["inputs"]["engine"]["default"], "trellis")
+        self.assertFalse(task["inputs"]["engine"]["required"])
+        self.assertFalse(task["inputs"]["engine"]["positional"])
         self.assertTrue(task["inputs"]["front"]["required"])
         self.assertTrue(task["inputs"]["front"]["positional"])
         for side in ("left", "back", "right"):
@@ -894,11 +897,14 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(engines["trellis"]["at_least_one_of"], ["left", "back", "right"])
         self.assertEqual(engines["pixal3d"]["views"], [1, 2, 3, 4])
         example = task["examples"]["trellis_front_back"]
+        self.assertNotIn("--engine", example)
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
             parser().parse_args(["multiview", "--help"])
         help_text = " ".join(out.getvalue().split())
         self.assertIn(example, out.getvalue().splitlines())
+        self.assertIn(task["examples"]["trellis_four"], out.getvalue().splitlines())
+        self.assertIn(task["examples"]["pixal3d_front_back"], out.getvalue().splitlines())
         self.assertIn("Omit missing view flags", help_text)
         self.assertIn("UltraTex uses only the front image", help_text)
         self.enable_presets()
@@ -927,6 +933,35 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(
             sum(path == "upload/image" for _, path, _ in self.server.calls), 1
         )
+
+    def test_multiview_default_and_override_use_identical_view_flags(self):
+        self.enable_ultratex()
+        examples = self.invoke("capabilities")["data"]["tasks"]["multiview"]["examples"]
+        with contextlib.chdir(self.root):
+            for view in ("front", "left", "back", "right"):
+                (self.root / (view + ".png")).write_bytes(view.encode())
+            for cmd, engine, views, res in (
+                (examples["trellis_four"].split()[1:-1], "trellis", {"front","left","back","right"}, 1024),
+                (examples["pixal3d_front_back"].split()[1:-1], "pixal3d", {"front","back"}, 1024),
+                (["multiview","front.png","--right","right.png","--left","left.png","--quality","preview"],
+                 "trellis", {"front","left","right"}, 512),
+            ):
+                with self.subTest(cmd=cmd):
+                    self.server.uploads.clear()
+                    p = self.mesh_prompt(cmd)
+                    self.assertEqual((p["engine"], p["resolution"], p["texture_tilt"]), (engine, res, -1))
+                    self.assertEqual(self.server.uploads, {p[v]: v.encode() for v in views})
+                    for unused in {"left","right","back"} - views:
+                        self.assertEqual(p[unused], "")
+
+    def test_multiview_default_never_switches_to_pixal(self):
+        front = self.root / "front.png"
+        front.write_bytes(b"front")
+        result = self.call("multiview", str(front), "--submit-only", expected=2)
+        self.assertEqual(result["error"]["code"], "INVALID_INPUT")
+        self.assertIn("comfy-bridge trellis", result["error"]["message"])
+        self.assertFalse(result["data"]["submitted"])
+        self.assertFalse(self.server.calls)
 
     def test_multiview_uploads(self):
         self.enable_presets()

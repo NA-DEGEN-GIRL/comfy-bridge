@@ -51,6 +51,7 @@ Keep keys and host trust in OpenSSH. Use a dedicated alias without extra forward
 comfy-bridge capabilities --json
 comfy-bridge doctor
 comfy-bridge trellis input.png --submit-only
+comfy-bridge multiview front.png --back back.png --submit-only
 comfy-bridge status JOB_ID
 comfy-bridge status JOB_ID --wait 60
 comfy-bridge fetch JOB_ID --out ./assets
@@ -66,7 +67,7 @@ Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Eve
 | Command | Model or step | Result |
 | --- | --- | --- |
 | `trellis` | TRELLIS.2 from PNG, JPEG or WebP | Textured GLB |
-| `multiview` | Pixal3D from one to four views or TRELLIS.2 from two to four | Textured GLB, metrics, inputs |
+| [`multiview`](#prepare-multiple-views) | TRELLIS.2 by default (2–4 views) or explicit Pixal3D (1–4 views) | Textured GLB, metrics, inputs |
 | `kimodo` | Kimodo from a motion description | BVH, NPZ and JSON |
 | `gemx` | GEM-X from a single-person video | NPZ, JSON and PT |
 | `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
@@ -88,6 +89,51 @@ task. Recover it by ID. An absent flag can mean the answer was lost.
 Always check the ID on `SUBMISSION_UNKNOWN` or `JOB_EXISTS` before resubmitting.
 
 Read the [agent instructions](AGENTS.md) and [protocol and recovery guide](docs/protocol.md) before integrating a skill. The [API graph examples](workflows/3d/) document the eight worker nodes. The separate native TRELLIS graph is a manual ComfyUI API example with its own model requirements and no bridge job receipt. Replace its placeholder input with an uploaded image name.
+
+## Prepare multiple views
+
+Since CLI 1.8.0, **`multiview` defaults to TRELLIS.2**. Front and back alone
+are enough. With one image, use `comfy-bridge trellis front.png --submit-only`.
+Use `--engine trellis` to pin the default or `--engine pixal3d` to choose
+Pixal3D. The bridge never switches mesh engines on failure.
+
+```sh
+# TRELLIS.2 with two or four views
+comfy-bridge multiview front.png --back back.png --submit-only
+comfy-bridge multiview front.png --left left.png --back back.png --right right.png --submit-only
+
+# Pixal3D with the same front and back views
+comfy-bridge multiview front.png --back back.png --engine pixal3d --fov 20 --submit-only
+```
+
+Both engines use the same direction names. Pass the front image first, then
+any combination of the named flags in any order. Omit missing directions.
+
+| CLI input | Camera azimuth | What the image shows |
+| --- | ---: | --- |
+| `front.png` (required) | 0° | Front, facing the camera |
+| `--left left.png` | 90° | Subject’s left side, character facing screen left |
+| `--back back.png` | 180° | Back, facing away from the camera |
+| `--right right.png` | 270° | Subject’s right side, character facing screen right |
+
+For two or more views, use a **separate square PNG, JPEG or WebP** per direction,
+32–4096 px per side. Match the subject, pose, scale and framing. Avoid grids
+and duplicate images.
+
+| Engine | `--resolution` | Preparing two or more views |
+| --- | --- | --- |
+| TRELLIS.2 (default) | 512 or 1024 | The worker uses each image’s alpha or runs BiRefNet on the CPU for opaque images. |
+| `--engine pixal3d` | 1024 | Align views yourself. Use transparent or black backgrounds. The worker composites alpha over black without removing backgrounds or recentering. Set `--fov` to the camera’s horizontal field of view in degrees (1–170, default 20). |
+
+For **one image with Pixal3D**, use `comfy-bridge multiview art.png --engine pixal3d --submit-only`.
+Its single-image checkpoint accepts rectangular images (32–4096 px on each side).
+The worker uses alpha or BiRefNet and centers the foreground with a 1.1 crop
+factor. Inspect `conditioned-front.png` for lost detail.
+
+All supplied views guide geometry. UltraTex uses only the front image by
+default. Set [`--texture-refs all`](#configure-ultratex) to reuse every
+direction for the material. For direct ComfyUI calls see the
+[multiview node inputs](docs/protocol.md#multiview-inputs).
 
 ## Choose the texture pass
 
@@ -124,8 +170,8 @@ projections and automatic tilt. The third pins the tilt to 0° with a single
 image and six cameras.
 
 ```sh
-comfy-bridge multiview front.png --back back.png --engine trellis --texture ultratex --texture-refs all --submit-only
-comfy-bridge multiview front.png --left left.png --back back.png --right right.png --engine trellis --texture ultratex --texture-refs all --texture-views 10 --texture-tilt auto --submit-only
+comfy-bridge multiview front.png --back back.png --texture ultratex --texture-refs all --submit-only
+comfy-bridge multiview front.png --left left.png --back back.png --right right.png --texture ultratex --texture-refs all --texture-views 10 --texture-tilt auto --submit-only
 comfy-bridge trellis front.png --texture ultratex --texture-tilt 0 --submit-only
 ```
 
@@ -176,7 +222,7 @@ comfy-bridge trellis front.png --faces 39000 --out ./assets
 comfy-bridge trellis front.png --quality source --resolution 1536 --out ./assets
 comfy-bridge trellis front.png --quality max --atlas 1024 --max-size-mb 2.5 --out ./assets
 comfy-bridge multiview front.png --engine pixal3d --quality low --out ./assets
-comfy-bridge multiview front.png --back back.png --engine trellis --quality medium --max-size-mb 3 --out ./assets
+comfy-bridge multiview front.png --back back.png --quality medium --max-size-mb 3 --out ./assets
 ```
 
 The first example keeps the `high` preset's 1024 resolution and 1024 atlas
@@ -220,34 +266,11 @@ Open the loopback URL in the JSON response. Use `--listen-port 0` to request a f
 - Each immediate child directory needs a completed `receipt.json` and all files listed in it. Incomplete jobs are skipped. Only listed artifacts, their receipts, and optional gallery annotations are routed. Each artifact is verified against its receipt again on read.
 - Keep the folder private. The viewer accepts requests on IPv4 loopback only. Other programs on that computer can access the visible results. It has no upload, execution, or deletion endpoint.
 
-## Choose inputs for the new tasks
-
-**One image with Pixal3D.** Use `comfy-bridge multiview art.png --engine pixal3d --submit-only` with a gateway that supports single-image Pixal3D. Supplying only the front image selects the single-image checkpoint. Each side may be 32–4096 px. The worker uses the alpha channel when present or runs BiRefNet on opaque images. It centers the foreground with a 1.1 crop factor. Check `conditioned-front.png` for lost detail along with the original input thumbnail. For a comparison, pass the same original to `comfy-bridge trellis art.png --resolution 1024 --submit-only`.
-
-**Multiple views.** TRELLIS.2 accepts 2–4 images with `multiview`.
-The front image is required. Add any available combination of `--left`,
-`--back` and `--right`. Front and back alone are enough.
-
-```sh
-comfy-bridge multiview front.png --back back.png --engine trellis --submit-only
-```
-
-Omit missing flags and never repeat an image. Match the subject, pose,
-scale and framing across square images with transparent or black backgrounds
-(32–4096 px). Camera azimuths are front 0°, left 90°, back 180° and right
-270°. Left is the subject’s left side (+X camera for +Z facing, Y up).
-All supplied images guide geometry. UltraTex references the front by default.
-Use [`--texture-refs all`](#configure-ultratex) to reuse every supplied direction.
-
-Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with
-the matching camera FOV in degrees (default 20). Pixal3D also accepts
-front alone. The mesh engine stays fixed. Compare held-out views and
-surface detail before choosing a model.
+## Choose motion inputs
 
 **Motion.** Use two completed Kimodo, GEM-X or transition job IDs. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
 
 ```sh
-comfy-bridge multiview front.png --left left.png --back back.png --right right.png --engine pixal3d --fov 20 --submit-only
 comfy-bridge transition WALK_ID DANCE_ID --engine motionbricks --submit-only
 comfy-bridge transition WALK_ID DANCE_ID --engine kimodo --seconds 1 --prompt "Shift weight and prepare to dance." --submit-only
 comfy-bridge transition CLIP_ID CLIP_ID --engine kimodo --end-frame 14 --start-frame 45 --placement world --seconds 1 --submit-only

@@ -6,7 +6,7 @@
       "left": "left.png",
       "back": "back.png",
       "right": "right.png",
-      "engine": "pixal3d",
+      "engine": "trellis",
       "quality": "high",
       "texture": "auto",
       "texture_refs": "front",

@@ -20,23 +20,32 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 
 ## Multiple views
 
-For TRELLIS.2, `multiview` takes 2–4 images. Pass the front image first,
-then any available combination of `--left`, `--back` and `--right`.
-Front and back alone are sufficient.
+Since CLI 1.8.0, `multiview` defaults to TRELLIS.2 (2–4 images).
+Pass the front image first and at least one other direction. Front and back
+alone are enough. For one TRELLIS.2 image use `trellis FRONT`. Select
+Pixal3D explicitly with `--engine pixal3d` (1–4 images). The bridge never
+switches mesh engines on failure.
 
 ```sh
-comfy-bridge multiview front.png --back back.png --engine trellis --submit-only
+comfy-bridge multiview front.png --back back.png --submit-only
+comfy-bridge multiview front.png --left left.png --back back.png --right right.png --submit-only
+comfy-bridge multiview front.png --back back.png --engine pixal3d --submit-only
 ```
 
-Omit missing flags and never duplicate a view. Use separate square images
-of the same subject with matching pose, scale and framing. Camera azimuths
-are front 0°, subject's left 90°, back 180° and subject's right 270°.
-Pixal3D accepts the same combinations and also accepts front alone.
+Both engines use front 0°, `--left` 90° (subject’s left, facing screen left),
+`--back` 180° and `--right` 270° (subject’s right, facing screen right).
+Named flags can appear in any order. Omit missing directions. For 2–4 views
+use one square PNG, JPEG or WebP per direction (32–4096 px per side).
+Match subject, pose, scale and framing. Never submit a grid or repeat a view.
+
+- TRELLIS.2 uses alpha or CPU BiRefNet per view. Choose 512 or 1024 for `--resolution` and omit `--fov`.
+- Pixal3D uses 1024. Match the horizontal camera `--fov` (1–170°, default 20°). With multiple views, supply aligned images on transparent or black backgrounds. The worker skips background removal and alignment. With one image, it accepts a rectangle and centers a cutout using alpha or BiRefNet.
+
 All supplied views guide geometry. UltraTex uses the front image by default.
 To require UltraTex and use the same two images for its material, run
 
 ```sh
-comfy-bridge multiview front.png --back back.png --engine trellis --texture ultratex --texture-refs all --submit-only
+comfy-bridge multiview front.png --back back.png --texture ultratex --texture-refs all --submit-only
 ```
 
 ## Mesh quality

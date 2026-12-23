@@ -1,5 +1,33 @@
 # Protocol and recovery
 
+## Multiview inputs
+
+Since CLI 1.8.0, `multiview` resolves an omitted `--engine` to `trellis`.
+The CLI always sends the resolved engine in the prompt. Explicit `trellis`
+and `pixal3d` choices are preserved, including in saved graphs. A failed
+mesh job never triggers an automatic switch to another engine.
+
+For a direct [`Comfy3D_multiview` graph](../workflows/3d/multiview.json),
+provide uploaded file names in the following fields. Field order is
+irrelevant. Omit unused directions or give them the empty string `""`.
+
+| Node input | CLI equivalent | Meaning |
+| --- | --- | --- |
+| `front` | First positional image | Required, 0° |
+| `left` | `--left` | Subject’s left, 90° (+X camera for +Z forward, Y up) |
+| `back` | `--back` | Back, 180° |
+| `right` | `--right` | Subject’s right, 270° |
+
+The updated node defaults to `engine="trellis"`, `seed=42` and `fov=20`.
+TRELLIS.2 needs at least one nonempty direction besides `front`.
+For a front-only TRELLIS.2 prompt use `Comfy3D_trellis`. Pixal3D accepts
+`front` alone. Only Pixal3D uses `fov` (horizontal field of view in degrees,
+1–170). See the [image requirements and examples](../README.md#prepare-multiple-views).
+
+All supplied views guide geometry. UltraTex uses `front` by default.
+Set `texture_refs` to `"all"` to include the other supplied views.
+The `texture_views` field controls internal projections independently.
+
 ## Triangle targets
 
 Starting with CLI 1.4.0, both mesh commands default to `high`. The CLI sends
