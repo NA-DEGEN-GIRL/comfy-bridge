@@ -64,19 +64,21 @@ For `trellis` and `multiview` the default `--texture auto` follows the worker
 setting, normally UltraTex. If the texture pass fails,
 the worker can return the native material with a warning. Use
 `--texture ultratex` to require UltraTex and `--texture native` to skip it.
-With `native` leave all three settings below at their defaults.
+With `native` omit all three flags below.
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
 | `--texture-refs` | `front` | Use `all` to reference every supplied direction. With one image both modes use the front. |
 | `--texture-views` | `6` | Try `10` for experimental extra color coverage. The bridge adds four internal camera views for albedo. Metallic and roughness use six. Upload the same images. |
-| `--texture-tilt` | `0` | Tilt the top and bottom cameras 0–60 whole degrees from vertical, or use `auto` for a geometry-only visibility search. |
+| `--texture-tilt` | `auto` | Let mesh visibility guide the top and bottom cameras. Use `0` to keep them vertical or a whole number from 1 to 60 to pin the tilt in degrees. |
 
-For example, try a mesh-specific tilt while keeping the six internal cameras
-and the same single reference.
+Since CLI 1.7.0, omit the tilt flag for automatic selection. A legacy worker
+without a tilt input keeps its previous angle (usually 0°). Pass
+`--texture-tilt auto` explicitly to require support for automatic selection.
+To reproduce the previous vertical cameras, run
 
 ```sh
-comfy-bridge trellis front.png --texture ultratex --texture-tilt auto --submit-only
+comfy-bridge trellis front.png --texture ultratex --texture-tilt 0 --submit-only
 ```
 
 Check `info.texture.applied`, `info.texture.fallback_reason` and

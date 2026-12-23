@@ -48,13 +48,16 @@ ULTRATEX_INPUTS = {
         "min": 0,
         "max": 60,
         "special_values": ["auto"],
-        "default": 0,
+        "default": "auto",
         "help": "Top and bottom camera tilt from vertical in whole degrees. "
-        "auto selects by mesh visibility without extra diffusion.",
+        "auto selects by mesh visibility and can keep 0. Use 0 to force vertical cameras.",
     },
 }
+# Legacy workers and native materials use the original vertical cameras.
+INACTIVE_TILT = 0
 ULTRATEX_CONSTRAINTS = {
     "requires_default_settings_when": {"texture": "native"},
+    "native_texture_tilt": INACTIVE_TILT,
     "reference_directions": {"front": ["front"], "all": "all_supplied_directions"},
     "projection_cameras": {
         "6": {"color": 6, "metallic_roughness": 6},
@@ -102,7 +105,8 @@ FACE_RULE = (
 )
 TEXTURE_RULE = (
     "By default UltraTex uses only the front image. Use --texture-refs all to reuse every input. "
-    "With --texture native leave the UltraTex settings at their defaults. "
+    "Tilt defaults to auto. Use --texture-tilt 0 to skip the search. "
+    "With --texture native omit UltraTex settings. "
     "Check info.texture.applied and info.texture.options in the receipt. "
     "Under info.texture.inference inspect views (reference names), cameras, tilt (selected degrees) "
     "and tilt_search (auto candidates). "
@@ -400,7 +404,8 @@ def add_inputs(parser, task):
         if spec["type"] == "bool":
             kwargs["action"] = argparse.BooleanOptionalAction
         elif name == "texture_tilt":
-            kwargs.update(type=_tilt, metavar="DEGREES|auto")
+            # Explicit auto requires support. Omission can use a legacy worker.
+            kwargs.update(type=_tilt, metavar="DEGREES|auto", default=None)
         else:
             kwargs["type"] = {"int": int, "float": float}.get(spec["type"], str)
         if "min" in spec:
@@ -491,13 +496,19 @@ def check_face_support(node, target, quality=None):
 def prepare_texture(node, params):
     """Omit missing legacy defaults while refusing unsupported overrides before upload."""
     for key in ("texture", *ULTRATEX_INPUTS):
-        spec, value = MESH_INPUTS[key], params[key]
-        if value == spec["default"] and not any(
+        spec = MESH_INPUTS[key]
+        kind, options = _node_input(node, key)
+        if key == "texture_tilt" and key not in params:
+            lo = options.get("min", 0)
+            auto = params.get("texture") != "native" and type(lo) in (int, float) and lo <= -1
+            params[key] = spec["default"] if auto else INACTIVE_TILT
+        value = params[key]
+        legacy_default = INACTIVE_TILT if key == "texture_tilt" else spec["default"]
+        if value == legacy_default and not any(
             isinstance(fields, dict) and key in fields for fields in node["input"].values()
         ):
             del params[key]
             continue
-        kind, options = _node_input(node, key)
         if spec["type"] == "int":
             # Only send the auto sentinel to workers which explicitly support it.
             wire_value = -1 if value == "auto" else value
@@ -598,6 +609,9 @@ def validate(args):
         preset = constraints["quality_defaults"][args.quality]
     for key, spec in TASKS[args.cmd]["inputs"].items():
         value = getattr(args, key)
+        if key == "texture_tilt" and value is None:
+            # Resolve with the worker schema in prepare_texture, before uploading.
+            continue
         if value is None and args.cmd in ("trellis", "multiview"):
             value = preset.get(key, spec["default"])
             if value is None:
@@ -621,7 +635,9 @@ def validate(args):
             and not spec["min"] <= value <= spec["max"]
         ):
             invalid(f"{key} must be from {spec['min']} to {spec['max']}.", key)
-        if key in ULTRATEX_INPUTS and args.texture == "native" and value != spec["default"]:
+        if key in ULTRATEX_INPUTS and args.texture == "native" and value != (
+            INACTIVE_TILT if key == "texture_tilt" else spec["default"]
+        ):
             invalid(
                 f"--{key.replace('_', '-')} {value} requires --texture auto or --texture ultratex.",
                 key,

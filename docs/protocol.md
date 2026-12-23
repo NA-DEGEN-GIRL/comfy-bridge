@@ -68,18 +68,24 @@ The `ultratex` mode requires the pass to succeed.
 The `native` mode bypasses it. The mesh engine, preset and final GLB size
 limit apply in all three modes.
 
-CLI 1.6.0 checks three optional node inputs on both mesh tasks. These are
-flat prompt fields alongside `texture`. The client sends each supported
-setting, omitting a missing legacy field only when its value equals the
-default. A malformed schema or unsupported override stops the request before
-upload with `NODE_INCOMPATIBLE` and `data.submitted: false`. A nondefault
-setting with `--texture native` fails locally with `INVALID_INPUT`.
+Both mesh tasks expose three optional prompt fields alongside `texture`.
+With `--texture native`, omit all three controls. The worker skips UltraTex
+including the tilt search. Incompatible controls fail locally with `INVALID_INPUT`.
 
 | Field | Node input | Default | Meaning |
 | --- | --- | --- | --- |
 | `texture_refs` | `STRING` or choice of `front`, `all` | `front` | Primary reference alone or every supplied reference. The front is always included. |
 | `texture_views` | `INT` accepting 6 and 10 | `6` | Internal projection count. In the bridge's experimental 6+4 mode the extra four cameras contribute to albedo only. |
-| `texture_tilt` | `INT` from −1 to 60 | `0` | Whole degrees from vertical for the top and bottom cameras. The CLI accepts `auto` or 0–60. It encodes `auto` as −1 in the prompt, which requires a declared minimum of −1 or lower. |
+| `texture_tilt` | `INT` from −1 to 60 | `-1` (`auto`) | Since CLI 1.7.0, omission and explicit `auto` both send `-1` on supported nodes. Use `0` to keep the top and bottom cameras vertical or 1–60 to pin whole degrees from vertical. |
+
+The CLI sends each supported setting. If a legacy node lacks `texture_refs`
+or `texture_views`, the CLI can omit that field only at its default value. If
+`texture_tilt` is missing, the CLI accepts an omitted tilt or explicit `0`
+and leaves the worker's previous behavior in place (usually 0°). Explicit
+`auto` and nonzero angles require node support. Automatic tilt requires a
+declared minimum of −1 or lower. A malformed schema or unsupported override
+stops the request before upload with `NODE_INCOMPATIBLE` and
+`data.submitted: false`.
 
 For a completed job, `info.options.texture` and `info.texture.requested`
 record the requested mode. `info.texture.applied` identifies the delivered

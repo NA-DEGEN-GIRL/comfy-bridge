@@ -108,30 +108,32 @@ comfy-bridge multiview front.png --engine pixal3d --texture ultratex --out ./exp
 
 ### Configure UltraTex
 
-CLI 1.6.0 lets you choose the reference images and projection cameras
-independently. By default UltraTex uses the front image, six internal cameras
-and zero tilt. These settings leave the geometry inputs and mesh preset intact.
+Since CLI 1.7.0, UltraTex defaults to **automatic tilt**. It still uses the
+front image and six internal cameras by default. These settings leave the
+geometry inputs and mesh preset intact.
 
 | Option | Effect |
 | --- | --- |
 | `--texture-refs front` or `all` | Use the front image or reuse every supplied direction for texture guidance. With just one input both settings use the front. |
 | `--texture-views 6` or `10` | Select the number of internal cameras. The bridge's experimental 10-view mode adds four views to the six-view albedo pass. Metallic and roughness still use the base six. No extra uploads are needed. |
-| `--texture-tilt 0` through `60` or `auto` | Tilt the top and bottom cameras from vertical in whole degrees. `auto` checks mesh visibility without an extra diffusion pass. |
+| `--texture-tilt auto` or `0` through `60` | Omit the flag or use `auto` to choose the angle by mesh visibility without an extra diffusion pass. Use `0` for the previous vertical cameras or 1–60 to fix the tilt in whole degrees from vertical. |
 
 With front and back images, the first command uses both as UltraTex references
 and keeps the usual six cameras. The second uses four references, ten color
-projections and automatic tilt. The third tests the same tilt search with a
-single image and six cameras.
+projections and automatic tilt. The third pins the tilt to 0° with a single
+image and six cameras.
 
 ```sh
 comfy-bridge multiview front.png --back back.png --engine trellis --texture ultratex --texture-refs all --submit-only
 comfy-bridge multiview front.png --left left.png --back back.png --right right.png --engine trellis --texture ultratex --texture-refs all --texture-views 10 --texture-tilt auto --submit-only
-comfy-bridge trellis front.png --texture ultratex --texture-tilt auto --submit-only
+comfy-bridge trellis front.png --texture ultratex --texture-tilt 0 --submit-only
 ```
 
 Use `--texture ultratex` to require this pass. With `--texture auto`, the
-worker can still choose or fall back to native. With `--texture native` the
-CLI rejects nondefault UltraTex settings before connecting.
+worker can still choose or fall back to native. With `--texture native`,
+omit all three UltraTex flags. The worker skips the entire pass.
+On legacy workers without a tilt input, omitting the flag keeps the worker's
+previous setting (usually 0°). Explicit `auto` requires tilt search support.
 
 Look for `info.texture.applied` in `receipt.json` to confirm which material
 the worker delivered. Inspect `info.texture.options` for the requested settings.

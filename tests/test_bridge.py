@@ -190,6 +190,9 @@ class BridgeTests(unittest.TestCase):
                     and key in ("left", "back", "right")
                 ):
                     self.assertEqual(graph["inputs"][key], key + ".png")
+                elif key == "texture_tilt":
+                    self.assertEqual(item["default"], "auto")
+                    self.assertEqual(graph["inputs"][key], -1)
                 elif "default" in item:
                     self.assertEqual(graph["inputs"][key], item["default"])
 
@@ -440,6 +443,7 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(inputs["texture_refs"]["choices"], ["front", "all"])
             self.assertEqual(inputs["texture_views"]["choices"], [6, 10])
             tilt = inputs["texture_tilt"]
+            self.assertEqual(tilt["default"], "auto")
             self.assertEqual((tilt["min"], tilt["max"], tilt["special_values"]), (0, 60, ["auto"]))
             constraints = task["constraints"]["ultratex"]
             self.assertEqual(constraints["projection_cameras"]["10"]["metallic_roughness"], 6)
@@ -690,16 +694,18 @@ class BridgeTests(unittest.TestCase):
         self.server.node_info["input"]["optional"].update({
             "texture_refs": [["front", "all"], {"default": "front"}],
             "texture_views": ["INT", {"min": 6, "max": 10, "default": 6}],
-            "texture_tilt": ["INT", {"min": -1, "max": 60, "default": 0}],
+            "texture_tilt": ["INT", {"min": -1, "max": 60, "default": -1}],
         })
 
     def test_ultratex_projection_defaults_and_overrides(self):
         self.enable_ultratex()
-        defaults = {"texture_refs": "front", "texture_views": 6, "texture_tilt": 0}
+        defaults = {"texture_refs": "front", "texture_views": 6, "texture_tilt": -1}
         for cmd in self.mesh_commands():
             prompt = self.mesh_prompt(cmd)
             self.assertEqual({k: prompt[k] for k in defaults}, defaults)
-            for tilt, expected in (("auto", -1), ("30", 30), ("60", 60)):
+            self.assertEqual(self.mesh_prompt(cmd, "--texture", "ultratex")["texture_tilt"], -1)
+            self.assertEqual(self.mesh_prompt(cmd, "--texture", "native")["texture_tilt"], 0)
+            for tilt, expected in (("auto", -1), ("0", 0), ("30", 30), ("60", 60)):
                 with self.subTest(cmd=cmd, tilt=tilt):
                     result = self.mesh_prompt(
                         cmd, "--texture-tilt", tilt, "--texture-refs", "all",
@@ -717,7 +723,7 @@ class BridgeTests(unittest.TestCase):
         tasks = self.invoke("capabilities")["data"]["tasks"]
         for key, task, views, expected in (
             ("ultratex_auto_tilt", "trellis", ["front"], ("front", 6, -1)),
-            ("trellis_front_back_ultratex", "multiview", ["front", "back"], ("all", 6, 0)),
+            ("trellis_front_back_ultratex", "multiview", ["front", "back"], ("all", 6, -1)),
             ("trellis_four_ultratex", "multiview", ["front", "left", "back", "right"], ("all", 10, -1)),
         ):
             with self.subTest(example=key), contextlib.chdir(self.root):
@@ -747,6 +753,17 @@ class BridgeTests(unittest.TestCase):
                         self.assertEqual(result["error"]["code"], "INVALID_INPUT")
                         self.assertIn("--texture ultratex", result["error"]["message"])
         self.assertFalse(self.server.calls)
+
+    def test_omitted_tilt_negotiates_legacy_support(self):
+        self.enable_presets()
+        fields = self.server.node_info["input"]["optional"]
+        cmd = self.mesh_commands()[0]
+        for args in ((), ("--texture-tilt", "0")):
+            self.assertNotIn("texture_tilt", self.mesh_prompt(cmd, *args))
+        for low, expected in ((0, 0), (-1, -1)):
+            fields["texture_tilt"] = ["INT", {"min": low, "max": 60, "default": 0}]
+            self.assertEqual(self.mesh_prompt(cmd)["texture_tilt"], expected)
+            self.assertEqual(self.mesh_prompt(cmd, "--texture-tilt", "0")["texture_tilt"], 0)
 
     def test_ultratex_legacy_and_partial_support_before_upload(self):
         cmd = self.mesh_commands()[1]
