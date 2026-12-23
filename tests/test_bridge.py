@@ -89,7 +89,9 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         if path == "upload/image":
             s.upload = body
-            self.reply({"name": body.split(b'filename="')[1].split(b'"')[0].decode()})
+            name = body.split(b'filename="')[1].split(b'"')[0].decode()
+            s.uploads[name] = body.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 1)[0]
+            self.reply({"name": name})
         elif path == "prompt":
             s.prompt = json.loads(body)["prompt"]
             s.job = receipt()
@@ -135,6 +137,7 @@ class BridgeTests(unittest.TestCase):
                 del os.environ[key]
         s = self.server
         s.node_info = {}
+        s.uploads = {}
         s.calls, s.job, s.artifact, s.health, s.busy, s.disconnect = (
             [],
             None,
@@ -748,6 +751,42 @@ class BridgeTests(unittest.TestCase):
                 self.assertEqual(error["field"], "faces")
                 self.assertEqual([m for m, _, _ in self.server.calls], ["GET"] * 3)
         self.assertEqual(self.invoke("recent")["data"]["attempts"], [])
+
+    def test_trellis_front_back_example_and_uploads(self):
+        task = self.invoke("capabilities")["data"]["tasks"]["multiview"]
+        self.assertTrue(task["inputs"]["front"]["required"])
+        self.assertTrue(task["inputs"]["front"]["positional"])
+        for side in ("left", "back", "right"):
+            self.assertFalse(task["inputs"][side]["required"])
+        limits = task["constraints"]
+        self.assertEqual(limits["ultratex_reference_view"], "front")
+        self.assertTrue(limits["distinct_view_files"])
+        self.assertEqual(limits["camera_azimuth_degrees"], {"front": 0, "left": 90, "back": 180, "right": 270})
+        engines = limits["by_engine"]
+        self.assertEqual(engines["trellis"]["views"], [2, 3, 4])
+        self.assertEqual(engines["trellis"]["at_least_one_of"], ["left", "back", "right"])
+        self.assertEqual(engines["pixal3d"]["views"], [1, 2, 3, 4])
+        example = task["examples"]["trellis_front_back"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            parser().parse_args(["multiview", "--help"])
+        help_text = " ".join(out.getvalue().split())
+        self.assertIn(example, out.getvalue().splitlines())
+        self.assertIn("Omit missing view flags", help_text)
+        self.assertIn("UltraTex uses only the front image", help_text)
+        self.enable_presets()
+        (self.root / "front.png").write_bytes(b"front view")
+        (self.root / "back.png").write_bytes(b"back view")
+        with contextlib.chdir(self.root):
+            self.call(*example.split()[1:])
+        node = self.server.prompt["1"]
+        self.assertEqual(node["class_type"], "Comfy3D_multiview")
+        p = node["inputs"]
+        self.assertEqual((p["engine"], p["texture"]), ("trellis", "auto"))
+        self.assertEqual((p["left"], p["right"]), ("", ""))
+        self.assertEqual(self.server.uploads, {p["front"]: b"front view", p["back"]: b"back view"})
+        self.assertEqual([path for method, path, _ in self.server.calls if method == "POST"],
+                         ["upload/image", "upload/image", "prompt"])
 
     def test_pixal_single_upload(self):
         self.enable_presets()

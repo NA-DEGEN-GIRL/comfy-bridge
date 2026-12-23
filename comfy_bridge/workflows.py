@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import re
+import textwrap
 from pathlib import Path
 
 from . import JOB_ID, BridgeError, check_id
@@ -65,7 +66,7 @@ FACE_RULE = (
     "Omitting --quality selects high. The final count may differ from the target."
 )
 TEXTURE_RULE = (
-    "UltraTex uses the front image. Check info.texture.applied in the receipt. "
+    "UltraTex uses only the front image as its reference. Check info.texture.applied in the receipt. "
     "Review model licenses before release."
 )
 TRELLIS_DEFAULTS = {str(r): FACE_PRESETS[DEFAULT_QUALITY] for r in (512, 1024, 1536)}
@@ -100,11 +101,14 @@ TASKS = {
     "multiview": {
         "model": "Pixal3D single image or matched views with Pixal3D or TRELLIS.2",
         "output": "GLB, model statistics and input thumbnails",
+        "examples": {
+            "trellis_front_back": "comfy-bridge multiview front.png --back back.png --engine trellis --submit-only",
+        },
         "inputs": {
-            "front": IMAGE,
-            "left": dict(IMAGE, default=""),
-            "back": dict(IMAGE, default=""),
-            "right": dict(IMAGE, default=""),
+            "front": dict(IMAGE, help="Required front view at 0 degrees."),
+            "left": dict(IMAGE, default="", help="Subject's left at 90 degrees."),
+            "back": dict(IMAGE, default="", help="Back at 180 degrees. Front and back alone are enough."),
+            "right": dict(IMAGE, default="", help="Subject's right at 270 degrees."),
             "engine": {
                 "type": "text",
                 "choices": ["trellis", "pixal3d"],
@@ -124,6 +128,9 @@ TASKS = {
             },
             "image_side_pixels": [32, 4096],
             "square_required_for_multiple_views": True,
+            "distinct_view_files": True,
+            "match_across_views": ["subject", "pose", "scale", "framing"],
+            "ultratex_reference_view": "front",
             "by_engine": {
                 "pixal3d": {
                     "resolution": [1024],
@@ -153,14 +160,16 @@ TASKS = {
             },
         },
         "rules": [
-            FACE_RULE,
-            TEXTURE_RULE,
-            "TRELLIS.2 presets use 512 for preview and 1024 for all others.",
-            "For Pixal3D, front alone selects its single-image checkpoint. A rectangular image is accepted.",
-            "For multiple views supply front plus one or more of left/back/right, at 90-degree intervals.",
+            "TRELLIS.2 takes 2-4 views here. Supply front and any one or more of --left, --back, --right.",
+            "Omit missing view flags. Never repeat an image to fill a slot.",
             "Use the trellis command for a single TRELLIS.2 image.",
-            "Left is the subject's left side (+X camera for a +Z-facing subject, Y up).",
-            "Multiple views require aligned squares with alpha or black backgrounds. FOV is for Pixal3D.",
+            "Pixal3D accepts 1-4 views. Front alone selects its single-image checkpoint and may be rectangular.",
+            "For multiple views use square images of the same subject in the same pose, scale and framing "
+            "on transparent or black backgrounds. Left is the subject's left (+X camera for +Z facing, Y up).",
+            "All supplied views guide geometry. " + TEXTURE_RULE,
+            FACE_RULE,
+            "TRELLIS.2 presets use 512 for preview and 1024 for all others.",
+            "FOV is for Pixal3D.",
             "TRELLIS.2 uses a 1024 atlas at 512 and 2048 at 1024. Pixal3D always uses 1024 with a 2048 atlas.",
         ],
     },
@@ -336,14 +345,14 @@ def add_inputs(parser, task):
             kwargs["help"] = (
                 f"{spec['min']} to {spec['max']}" if "max" in spec else f"Minimum {spec['min']:f}"
             )
-        if "help" in spec:
-            kwargs["help"] = (spec["help"] + " " + kwargs.get("help", "")).strip()
         if "extensions" in spec:
             kwargs["help"] = ", ".join(spec["extensions"]) + (
                 " or a completed " + "/".join(spec["job_types"]) + " ID"
                 if "job_types" in spec
                 else ""
             )
+        if "help" in spec:
+            kwargs["help"] = (spec["help"] + " " + kwargs.get("help", "")).strip()
         if spec.get("default") is not None:
             summary = kwargs.get("help", "")
             default = repr(spec["default"])
@@ -354,6 +363,12 @@ def add_inputs(parser, task):
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
+    if task == "multiview":
+        # Keep the example copyable even when argparse would split --submit-only.
+        parser.formatter_class = argparse.RawDescriptionHelpFormatter
+        parser.description = "Front and back only\n" + TASKS[task]["examples"]["trellis_front_back"]
+        parser.epilog = "\n".join(textwrap.fill(rule, width=78, break_on_hyphens=False)
+                                  for rule in TASKS[task]["rules"])
 
 
 def invalid(message, field=None):

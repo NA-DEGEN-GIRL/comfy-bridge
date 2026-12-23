@@ -185,13 +185,30 @@ Open the loopback URL in the JSON response. Use `--listen-port 0` to request a f
 
 **One image with Pixal3D.** Use `comfy-bridge multiview art.png --engine pixal3d --submit-only` with a gateway that supports single-image Pixal3D. Supplying only the front image selects the single-image checkpoint. Each side may be 32–4096 px. The worker uses the alpha channel when present or runs BiRefNet on opaque images. It centers the foreground with a 1.1 crop factor. Check `conditioned-front.png` for lost detail along with the original input thumbnail. For a comparison, pass the same original to `comfy-bridge trellis art.png --resolution 1024 --submit-only`.
 
-**Multiple views.** Pass matched square views of one object, with the same scale and framing, on transparent or black backgrounds. Use 32–4096 px images. Front is mandatory. Supply one or more of left, back and right, at 90°, 180° and 270° around the object. Left is the subject’s left side. With Y up and the object facing +Z, this puts the camera at +X. Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with the matching camera FOV in degrees (default 20). The mesh engine stays fixed. Compare held-out views and surface detail before choosing a model.
+**Multiple views.** TRELLIS.2 accepts 2–4 images with `multiview`.
+The front image is required. Add any available combination of `--left`,
+`--back` and `--right`. Front and back alone are enough.
+
+```sh
+comfy-bridge multiview front.png --back back.png --engine trellis --submit-only
+```
+
+Omit missing flags and never repeat an image. Match the subject, pose,
+scale and framing across square images with transparent or black backgrounds
+(32–4096 px). Camera azimuths are front 0°, left 90°, back 180° and right
+270°. Left is the subject’s left side (+X camera for +Z facing, Y up).
+All supplied images guide geometry. The default `--texture auto` normally runs
+UltraTex using only the front reference.
+
+Use `--engine trellis` for 512 or 1024 and `--engine pixal3d` for 1024 with
+the matching camera FOV in degrees (default 20). Pixal3D also accepts
+front alone. The mesh engine stays fixed. Compare held-out views and
+surface detail before choosing a model.
 
 **Motion.** Use two completed Kimodo, GEM-X or transition job IDs. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
 
 ```sh
 comfy-bridge multiview front.png --left left.png --back back.png --right right.png --engine pixal3d --fov 20 --submit-only
-comfy-bridge multiview front.png --back back.png --engine trellis --submit-only
 comfy-bridge transition WALK_ID DANCE_ID --engine motionbricks --submit-only
 comfy-bridge transition WALK_ID DANCE_ID --engine kimodo --seconds 1 --prompt "Shift weight and prepare to dance." --submit-only
 comfy-bridge transition CLIP_ID CLIP_ID --engine kimodo --end-frame 14 --start-frame 45 --placement world --seconds 1 --submit-only
