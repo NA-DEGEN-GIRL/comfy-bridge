@@ -28,6 +28,42 @@ All supplied views guide geometry. UltraTex uses `front` by default.
 Set `texture_refs` to `"all"` to include the other supplied views.
 The `texture_views` field controls internal projections independently.
 
+### View padding
+
+The updated worker for 1.9.0 accepts rectangular images in 2–4 view jobs.
+For each rectangle it sets both canvas dimensions to `max(width, height)`
+and centers the image without cropping or stretching. An odd extra pixel
+goes to the right or bottom. Square inputs and single-image jobs retain
+their existing processing. Keep subjects aligned at the same scale across
+the separate image files. Padding cannot correct differences in framing.
+
+- TRELLIS.2 uses the supplied alpha or runs CPU BiRefNet on opaque inputs **before** adding transparent margins.
+- Pixal3D accepts transparent or black backgrounds for rectangles. It rejects opaque rectangles with nonblack backgrounds. Remove the background or export on black first. Square inputs retain their previous background handling.
+- UltraTex uses the same padded framing for each selected reference.
+
+The worker measures sizes after EXIF orientation. For an opaque Pixal3D
+rectangle it samples a 1–8 px rim. At least 95% of those pixels must have
+all RGB channels at or below 12 out of 255. This tolerates slight compression
+noise. A tightly framed subject that touches the edges can fail this check.
+Use a transparent PNG if the background is ambiguous.
+
+In `receipt.json`, `info.view_padding` contains entries only for padded
+directions. Sizes are `[width, height]`, and `padding` lists pixel counts in
+`[left, top, right, bottom]` order. The `fill` value is `"transparent"` or
+`"black"`. For example, a padded front view and a square back view produce
+this `info.view_padding` value.
+
+```json
+{
+  "front": {
+    "original_size": [769, 1024],
+    "padded_size": [1024, 1024],
+    "padding": [127, 0, 128, 0],
+    "fill": "transparent"
+  }
+}
+```
+
 ## Triangle targets
 
 Starting with CLI 1.4.0, both mesh commands default to `high`. The CLI sends
@@ -202,7 +238,8 @@ Workers with CPU foreground preparation return a `conditioned-front.png`
 for single-image Pixal3D and TRELLIS.2. The Pixal3D input is a cropped RGB
 image. TRELLIS.2 receives an RGBA cutout before its own framing step. For
 multi-view TRELLIS.2, each view has a separate cutout. Multi-view Pixal3D
-uses the supplied alpha directly. Compare `info.conditioning.views.front.sha256`
+uses the supplied alpha. Account for [view padding](#view-padding) when
+comparing rectangular inputs. Compare `info.conditioning.views.front.sha256`
 within the same engine and `mask_sha256` for the eight-bit foreground mask
 when present. Equal input hashes do not guarantee identical GPU inference.
 

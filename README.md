@@ -116,22 +116,31 @@ any combination of the named flags in any order. Omit missing directions.
 | `--back back.png` | 180° | Back, facing away from the camera |
 | `--right right.png` | 270° | Subject’s right side, character facing screen right |
 
-For two or more views, use a **separate square PNG, JPEG or WebP** per direction,
-32–4096 px per side. Match the subject, pose, scale and framing. Avoid grids
-and duplicate images.
+Use a **separate PNG, JPEG or WebP** per direction, 32–4096 px on each side.
+Align the subject across views and match the pose, scale and framing. Avoid
+grids and duplicate images.
+
+With the updated worker for 1.9.0, **rectangular views work automatically**.
+For 2–4 images, the worker centers each rectangle on a square as wide and tall
+as that image’s longer side, without stretching or cropping. An odd extra
+pixel goes on the right or bottom. For example, a 769 × 1024 image gains
+127 px on the left and 128 px on the right. Square views and single-image
+jobs keep their existing processing. Check [`info.view_padding`](docs/protocol.md#view-padding)
+in the receipt for the exact margins.
 
 | Engine | `--resolution` | Preparing two or more views |
 | --- | --- | --- |
-| TRELLIS.2 (default) | 512 or 1024 | The worker uses each image’s alpha or runs BiRefNet on the CPU for opaque images. |
-| `--engine pixal3d` | 1024 | Align views yourself. Use transparent or black backgrounds. The worker composites alpha over black without removing backgrounds or recentering. Set `--fov` to the camera’s horizontal field of view in degrees (1–170, default 20). |
+| TRELLIS.2 (default) | 512 or 1024 | The worker uses each image’s alpha or removes an opaque background with CPU BiRefNet before adding transparent margins. |
+| `--engine pixal3d` | 1024 | Supply aligned views. Rectangular images require a transparent or black background. For other backgrounds, remove the background or export on black first. The worker composites alpha over black and skips background removal. Set `--fov` to the camera’s horizontal field of view in degrees (1–170, default 20). |
 
 For **one image with Pixal3D**, use `comfy-bridge multiview art.png --engine pixal3d --submit-only`.
 Its single-image checkpoint accepts rectangular images (32–4096 px on each side).
 The worker uses alpha or BiRefNet and centers the foreground with a 1.1 crop
 factor. Inspect `conditioned-front.png` for lost detail.
 
-All supplied views guide geometry. UltraTex uses only the front image by
-default. Set [`--texture-refs all`](#configure-ultratex) to reuse every
+All supplied views guide geometry. UltraTex uses the same padded framing
+and references only the front image by default.
+Set [`--texture-refs all`](#configure-ultratex) to reuse every
 direction for the material. For direct ComfyUI calls see the
 [multiview node inputs](docs/protocol.md#multiview-inputs).
 

@@ -921,6 +921,49 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([path for method, path, _ in self.server.calls if method == "POST"],
                          ["upload/image", "upload/image", "prompt"])
 
+    def test_multiview_padding_catalog_and_help(self):
+        limits = self.invoke("capabilities")["data"]["tasks"]["multiview"]["constraints"]
+        self.assertFalse(limits["square_required_for_multiple_views"])
+        self.assertEqual(limits["image_side_pixels"], [32, 4096])
+        padding = limits["multiple_view_padding"]
+        self.assertEqual(padding["performed_by"], "worker")
+        self.assertEqual(padding["square_input"], "unchanged")
+        self.assertFalse(padding["crop"] or padding["resize"])
+        self.assertEqual(padding["transparent_fill"], "transparent")
+        self.assertEqual(padding["opaque_by_engine"], {
+            "trellis": "remove_background_then_pad_transparent",
+            "pixal3d": "pad_black_if_background_black_else_reject",
+        })
+        self.assertTrue(padding["applies_to_ultratex_references"])
+        self.assertEqual(padding["receipt"], "info.view_padding")
+        self.assertEqual(padding["receipt_fields"]["padding"], ["left", "top", "right", "bottom"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            parser().parse_args(["multiview", "--help"])
+        help_text = " ".join(out.getvalue().split())
+        for guidance in ("without cropping or resizing", "removes opaque backgrounds first",
+                         "transparent images or a black background", "info.view_padding",
+                         "Older workers may require square images"):
+            self.assertIn(guidance, help_text)
+
+    def test_multiview_padding_receipt_and_worker_errors(self):
+        job = receipt()
+        job["task"] = "multiview"
+        job["info"] = {"view_padding": {"back": {
+            "original_size": [161, 256], "padded_size": [256, 256],
+            "padding": [47, 0, 48, 0], "fill": "transparent",
+        }}}
+        self.server.job = job
+        self.call("fetch", RID, "--out", str(self.root))
+        saved = json.loads((self.root / RID / "receipt.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["info"], job["info"])
+        message = "Pixal3D back view requires transparency or a black background."
+        self.server.job = {"id": RID, "task": "multiview", "status": "failed", "error_message": message}
+        error = self.call("fetch", RID, "--timeout", "0", expected=4)["error"]
+        self.assertEqual((error["code"], error["message"]), ("JOB_FAILED", message))
+        self.assertFalse(error["retryable"])
+        self.assertFalse(any(method == "POST" for method, _, _ in self.server.calls))
+
     def test_pixal_single_upload(self):
         self.enable_presets()
         a = self.root / "art.png"

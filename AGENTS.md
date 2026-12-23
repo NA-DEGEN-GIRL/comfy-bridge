@@ -35,13 +35,21 @@ comfy-bridge multiview front.png --back back.png --engine pixal3d --submit-only
 Both engines use front 0°, `--left` 90° (subject’s left, facing screen left),
 `--back` 180° and `--right` 270° (subject’s right, facing screen right).
 Named flags can appear in any order. Omit missing directions. For 2–4 views
-use one square PNG, JPEG or WebP per direction (32–4096 px per side).
-Match subject, pose, scale and framing. Never submit a grid or repeat a view.
+use one PNG, JPEG or WebP per direction (32–4096 px per side).
+Align views and match subject, pose, scale and framing. Never submit a grid
+or repeat a view.
 
-- TRELLIS.2 uses alpha or CPU BiRefNet per view. Choose 512 or 1024 for `--resolution` and omit `--fov`.
-- Pixal3D uses 1024. Match the horizontal camera `--fov` (1–170°, default 20°). With multiple views, supply aligned images on transparent or black backgrounds. The worker skips background removal and alignment. With one image, it accepts a rectangle and centers a cutout using alpha or BiRefNet.
+The updated worker for 1.9.0 centers each rectangular view on a square matching
+its longer side without stretching or cropping. An odd extra pixel goes on
+the right or bottom. Square views and single-image jobs keep their
+existing processing. See [`info.view_padding`](docs/protocol.md#view-padding)
+for per-direction margins in the receipt.
 
-All supplied views guide geometry. UltraTex uses the front image by default.
+- TRELLIS.2 uses alpha or CPU BiRefNet per view before adding transparent margins. Choose 512 or 1024 for `--resolution` and omit `--fov`.
+- Pixal3D uses 1024. Match the horizontal camera `--fov` (1–170°, default 20°). With multiple views, the worker skips background removal and subject alignment. It rejects opaque rectangles with nonblack backgrounds. Remove the background or export on black before submission. With one image, it centers a cutout using alpha or BiRefNet.
+
+All supplied views guide geometry. UltraTex uses the same padded framing
+for its references, with the front image alone by default.
 To require UltraTex and use the same two images for its material, run
 
 ```sh

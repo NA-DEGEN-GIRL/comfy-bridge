@@ -185,7 +185,28 @@ TASKS = {
                 "right": 270,
             },
             "image_side_pixels": [32, 4096],
-            "square_required_for_multiple_views": True,
+            "square_required_for_multiple_views": False,
+            "multiple_view_padding": {
+                "performed_by": "worker",
+                "square_input": "unchanged",
+                "rectangle": "center_on_square_of_longer_side",
+                "crop": False,
+                "resize": False,
+                "transparent_fill": "transparent",
+                "opaque_by_engine": {
+                    "trellis": "remove_background_then_pad_transparent",
+                    "pixal3d": "pad_black_if_background_black_else_reject",
+                },
+                "applies_to_ultratex_references": True,
+                "receipt": "info.view_padding",
+                "receipt_keys": "padded_directions_only",
+                "receipt_fields": {
+                    "original_size": ["width", "height"],
+                    "padded_size": ["width", "height"],
+                    "padding": ["left", "top", "right", "bottom"],
+                    "fill": ["transparent", "black"],
+                },
+            },
             "distinct_view_files": True,
             "view_format": "One file per direction. Use named flags in any order. No grids or turntable sheets.",
             "side_convention": "Subject's left and right. A character in --left faces screen left.",
@@ -203,7 +224,8 @@ TASKS = {
                     "default_faces_by_resolution": {"1024": FACE_PRESETS[DEFAULT_QUALITY]},
                     "views": [1, 2, 3, 4],
                     "single_image": "Dedicated checkpoint, alpha or BiRefNet, centered crop",
-                    "multiple_images": "Alpha over black. No automatic background removal or recentering.",
+                    "multiple_images": "Alpha over black. No automatic background removal or subject alignment. "
+                    "Rectangles require transparency or a black background.",
                 },
                 "trellis": {
                     "resolution": [512, 1024],
@@ -217,7 +239,7 @@ TASKS = {
                     },
                     "views": [2, 3, 4],
                     "at_least_one_of": ["left", "back", "right"],
-                    "multiple_images": "Alpha cutout or CPU BiRefNet for each opaque view.",
+                    "multiple_images": "Alpha cutout or CPU BiRefNet for each opaque view before transparent padding.",
                     "ignored_default_only": {"fov": 20},
                 },
             },
@@ -226,10 +248,15 @@ TASKS = {
             "TRELLIS.2 is the default. Supply front and any one or more of --left, --back, --right. "
             "For a single TRELLIS.2 image use comfy-bridge trellis front.png.",
             "Both engines use the same direction flags in any order. Omit missing view flags. "
-            "Use one square PNG, JPEG or WebP per direction, 32-4096 px per side. No grids or duplicate files. "
+            "Use one PNG, JPEG or WebP per direction, 32-4096 px per side. No grids or duplicate files. "
             "Match the subject, pose, scale and framing.",
-            "TRELLIS.2 uses alpha or removes the background per image. Pixal3D multiview keeps the supplied "
-            "framing and composites alpha over black. Prefer transparent PNGs or black backgrounds.",
+            "For 2-4 views the worker centers each rectangle on a square matching its longer side, "
+            "without cropping or resizing. Square images need no padding. UltraTex references use the same padding.",
+            "Transparent images get transparent padding. TRELLIS.2 removes opaque backgrounds first. "
+            "Pixal3D multiview skips background removal and composites alpha over black. "
+            "Pixal3D rectangles require transparent images or a black background. "
+            "Only opaque rectangles with a black background get black padding.",
+            "Check info.view_padding for padded directions and original sizes. Older workers may require square images.",
             "Pixal3D also accepts front alone, including a rectangular image, with automatic foreground cropping.",
             "All supplied views guide geometry. " + TEXTURE_RULE,
             FACE_RULE,
