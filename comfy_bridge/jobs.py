@@ -10,7 +10,14 @@ from . import JOB_ID, BridgeError, check_id
 from .artifacts import fetch
 from .config import user_dir
 from .transport import NETWORK_ERRORS
-from .workflows import TASKS, check_face_support, check_size_support, prepare_texture, validate
+from .workflows import (
+    TASKS,
+    check_face_support,
+    check_shape_support,
+    check_size_support,
+    prepare_texture,
+    validate,
+)
 
 
 def journal():
@@ -174,9 +181,14 @@ def submit(client, args, inputs, rid):
     for previous, tasks in dependencies.items():
         result = lookup(client, previous)
         if result["status"] != "completed" or result.get("task") not in tasks:
+            hint = (
+                ". To use a views ID with GeoSAM2, add --parts points.json."
+                if args.cmd == "segment" and result.get("task") == "views" and "context_id" not in params
+                else ""
+            )
             raise BridgeError(
                 "INVALID_DEPENDENCY",
-                "Expected a completed job of type " + " or ".join(tasks),
+                "Expected a completed job of type " + " or ".join(tasks) + hint,
                 job_id=previous,
                 next_command="comfy-bridge status " + previous,
             )
@@ -185,7 +197,7 @@ def submit(client, args, inputs, rid):
         ):
             raise BridgeError(
                 "INVALID_DEPENDENCY",
-                "Use a part listed by a completed segment --split job.",
+                "Use a name listed in info.parts of a completed segment job that exported part GLBs.",
             )
         if args.cmd == "transition":
             info = result.get("info", {})
@@ -218,6 +230,8 @@ def submit(client, args, inputs, rid):
                         "Retain at most 8820 source frames in total at 30 Hz.",
                     )
     node = client.prepare(args.cmd, args.gpu_wait)
+    if args.cmd == "segment" and "context_id" not in params:
+        check_shape_support(node)
     if "faces" in params:
         check_face_support(node, params["faces"], params.get("quality"))
     if "max_size_mb" in params:

@@ -174,13 +174,17 @@ class BridgeTests(unittest.TestCase):
             )["1"]
             self.assertEqual(graph["class_type"], "Comfy3D_" + task)
             # The example graphs use the resolved high preset with no size limit.
+            # The default segment example has no GeoSAM2 prompt or view index.
+            omitted = {"view", "parts"} if task == "segment" else {"max_size_mb"}
             expected = {
                 "file" if key == "source" else key
                 for key in spec["inputs"]
-                if key != "max_size_mb"
+                if key not in omitted
             }
             self.assertEqual(set(graph["inputs"]), expected | {"request_id"})
             for key, item in spec["inputs"].items():
+                if task == "segment" and key in omitted:
+                    continue
                 if key == "max_size_mb":
                     self.assertIsNone(item["default"])
                     continue
@@ -1170,6 +1174,137 @@ class BridgeTests(unittest.TestCase):
             self.server.job = dict(receipt(), info={"frames": count, "fps": fps})
             self.call("transition", RID, RID, "--engine", "kimodo", *extra, expected=2)
         self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
+
+    def test_segmentation_and_rig_defaults_in_catalog_and_help(self):
+        catalog = self.invoke("capabilities")["data"]
+        tasks = catalog["tasks"]
+        self.assertEqual(tasks["rig"]["model"], "SkinTokens")
+        self.assertEqual(tasks["rig"]["inputs"]["mode"]["default"], "auto")
+        segment = tasks["segment"]
+        self.assertEqual(segment["constraints"]["default_engine"], "cpu_shape")
+        engines = segment["constraints"]["by_engine"]
+        self.assertEqual(engines["cpu_shape"]["source"]["job_types"], ["trellis", "multiview", "segment"])
+        self.assertEqual(engines["geosam2"]["source"]["job_types"], ["views"])
+        self.assertTrue(engines["cpu_shape"]["split"])
+        self.assertFalse(engines["geosam2"]["split_default"])
+        self.assertEqual(engines["geosam2"]["required"], ["parts"])
+        self.assertIn("workflows/3d/segment-geosam2.json", catalog["examples_only"])
+        inputs = segment["inputs"]
+        self.assertTrue(inputs["source"]["required"])
+        self.assertTrue(inputs["source"]["positional"])
+        for name in ("parts", "part", "view", "split"):
+            self.assertFalse(inputs[name]["required"])
+            self.assertEqual(inputs[name]["cli"], "--" + name)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            parser().parse_args(["segment", "--help"])
+        for cmd in segment["examples"].values():
+            self.assertIn(cmd, out.getvalue())
+        self.assertIn("CPU shape segmentation (default)", out.getvalue())
+        self.assertIn("info.parts", out.getvalue())
+        self.assertFalse(self.server.calls)
+
+    def enable_shape(self):
+        self.server.node_info = {"input": {"optional": {
+            "file": ["STRING", {"default": ""}],
+            "part": ["STRING", {"default": ""}],
+        }}}
+
+    def test_segment_plain_glb_automatically_splits_and_uploads_once(self):
+        self.enable_shape()
+        path = self.root / "private gear.GLB"
+        path.write_bytes(CONTENT)
+        job = self.call("segment", str(path), "--submit-only")["data"]
+        self.assertEqual(job["task"], "segment")
+        graph = self.server.prompt["1"]
+        self.assertEqual(graph["class_type"], "Comfy3D_segment")
+        p = graph["inputs"]
+        self.assertRegex(p["file"], r"^[a-f0-9]{32}\.glb$")
+        self.assertEqual(self.server.uploads, {p["file"]: CONTENT})
+        self.assertEqual(p, {"file": p["file"], "part": "", "split": True, "request_id": job["id"]})
+        self.assertEqual([p for m, p, _ in self.server.calls if m == "POST"], ["upload/image", "prompt"])
+
+    def test_segment_cpu_job_sources_and_follow_up_skin_tokens(self):
+        self.enable_shape()
+        for task in ("trellis", "multiview", "segment"):
+            self.server.job = dict(receipt(), task=task)
+            job = self.call("segment", RID, "--split", "--submit-only")["data"]
+            self.assertEqual(self.server.prompt["1"]["inputs"],
+                             {"file": RID, "part": "", "split": True, "request_id": job["id"]})
+        for cmd in ("segment", "rig"):
+            self.server.job = dict(receipt(), task="segment",
+                                   info={"engine": "cpu_shape", "parts": {"part_01": {"filename": "part-001.glb"}}})
+            self.call(cmd, RID, "--part", "part_01", "--submit-only")
+            p = self.server.prompt["1"]["inputs"]
+            self.assertEqual((p["file"], p["part"]), (RID, "part_01"))
+            if cmd == "segment":
+                self.assertTrue(p["split"])
+                self.assertNotIn("parts", p)
+            else:
+                self.assertEqual(p["mode"], "auto")
+        self.assertFalse(self.server.uploads)
+
+    def test_segment_with_points_preserves_geosam2_on_older_workers(self):
+        path = self.root / "points.json"
+        points = [{"name": "handle", "positive_points": [[11, 954]]}]
+        path.write_text(json.dumps(points))
+        template = json.loads((ROOT / "workflows/3d/segment-geosam2.json").read_text())["1"]
+        for flags, view, split in (([], 0, False), (["--view", "11", "--split"], 11, True),
+                                   (["--view", "0", "--no-split"], 0, False)):
+            self.server.job = dict(receipt(), task="views")
+            job = self.call("segment", RID, "--parts", str(path), *flags, "--submit-only")["data"]
+            graph = self.server.prompt["1"]
+            self.assertEqual(graph["class_type"], template["class_type"])
+            self.assertEqual(set(graph["inputs"]), set(template["inputs"]))
+            self.assertEqual(graph["inputs"], {
+                "context_id": RID, "parts": json.dumps(points, separators=(",", ":")),
+                "split": split, "view": view, "request_id": job["id"],
+            })
+        self.assertFalse(self.server.uploads)
+
+    def test_segment_invalid_options_rejected_offline(self):
+        path = self.root / "gear.glb"
+        path.write_bytes(CONTENT)
+        points = self.root / "points.json"
+        points.write_text('[{"name":"p","positive_points":[[1,2]]}]')
+        for args in (
+            [RID, "--view", "0"],
+            [RID, "--no-split"],
+            [RID, "--part", "../x"],
+            [str(path), "--part", "x"],
+            [str(path), "--parts", str(points)],
+            [RID, "--parts", str(points), "--part", "x"],
+            [RID, "--parts", str(points), "--view", "12"],
+            [RID, "--parts", str(points), "--view", "-1"],
+        ):
+            with self.subTest(args=args):
+                result = self.call("segment", *args, expected=2)
+                self.assertEqual(result["error"]["code"], "INVALID_INPUT")
+                self.assertEqual(result["data"], {"submitted": False})
+        self.assertFalse(self.server.calls)
+
+    def test_segment_wrong_job_or_part_rejected_before_wake(self):
+        points = self.root / "points.json"
+        points.write_text('[{"name":"p","positive_points":[[1,2]]}]')
+        for task, flags in (("views", []), ("rig", []), ("trellis", ["--parts", str(points)]),
+                            ("trellis", ["--part", "p"]), ("segment", ["--part", "missing"])):
+            self.server.job = dict(receipt(), task=task, info={"parts": {}})
+            error = self.call("segment", RID, *flags, expected=2)
+            self.assertEqual(error["error"]["code"], "INVALID_DEPENDENCY")
+            self.assertEqual(error["data"]["submitted"], False)
+            if task == "views":
+                self.assertIn("--parts", error["error"]["message"])
+        self.assertFalse(any(p == "system_stats" or m == "POST" for m, p, _ in self.server.calls))
+
+    def test_segment_cpu_rejects_legacy_worker_before_upload(self):
+        path = self.root / "gear.glb"
+        path.write_bytes(CONTENT)
+        for inputs in ({"context_id": ["STRING"]}, {"file": ["INT"]}, {"file": ["STRING"]}):
+            self.server.node_info = {"input": {"required": inputs}}
+            error = self.call("segment", str(path), "--submit-only", expected=3)
+            self.assertEqual(error["error"]["code"], "NODE_INCOMPATIBLE")
+            self.assertEqual(error["data"], {"submitted": False})
+        self.assertFalse(any(m == "POST" for m, _, _ in self.server.calls))
 
     def test_part_is_not_a_skin_and_invalid_options_are_actionable(self):
         result = self.call(

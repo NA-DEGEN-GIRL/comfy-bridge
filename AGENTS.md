@@ -15,7 +15,9 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 
 - For a single image use `trellis FRONT` for TRELLIS.2 or `multiview FRONT --engine pixal3d` for Pixal3D. Supply the original image and inspect `conditioned-front.png` in the results.
 - Use `kimodo` for a description and `gemx` for a video. Use `transition` on two completed motion IDs. Omit all generation controls for MotionBricks. Choose Kimodo for an explicit duration or prompt. Read `transition-report.json` and respect the BVH-to-metre conversion of 0.01.
-- Use `rig` for a draft or `rig --mode weights` to preserve an existing skeleton. Use `views`, then `segment --split`, to export named face sets. Use `--part NAME` with that segmentation ID to process one subset.
+- Use `rig model.glb` for automatic SkinTokens skeleton and weights. Use `rig --mode weights` to preserve an existing skeleton.
+- Use `segment item.glb` or `segment MESH_ID` for automatic CPU shape splitting. The worker exports the grouped GLB and individual GLBs. Read `info.parts` for names such as `part_01`. These are ordered by face count and carry no semantic meaning. A one-part result is valid. Use `rig`, `views` or `segment` with `SEGMENT_ID --part NAME` to process just that subset.
+- Only use GeoSAM2 when point prompts are supplied. Run `views`, then `segment VIEWS_ID --parts points.json --view 0 --split`. Keep the GLB path out of this command.
 - Keep selection, semantic review and Blender edits in the caller. Use the optional local `gallery` command when a human wants to compare fetched results. It stays in the foreground and has no GPU job controls.
 
 ## Multiple views

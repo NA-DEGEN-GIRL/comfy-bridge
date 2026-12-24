@@ -2,10 +2,9 @@
   "1": {
     "class_type": "Comfy3D_segment",
     "inputs": {
-      "context_id": "",
-      "view": 0,
-      "parts": "[]",
-      "split": false,
+      "file": "",
+      "part": "",
+      "split": true,
       "request_id": ""
     }
   }

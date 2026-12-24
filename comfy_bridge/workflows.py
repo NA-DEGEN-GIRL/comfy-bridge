@@ -346,7 +346,9 @@ TASKS = {
     "rig": {
         "model": "SkinTokens",
         "output": "rigged GLB",
+        "examples": {"auto": "comfy-bridge rig character.glb --submit-only"},
         "rules": [
+            "By default SkinTokens creates a draft skeleton and skin weights in one job.",
             "Use --mode weights only on an existing compatible rig job or single-skin GLB.",
             "Use --part with a split segmentation ID and --mode auto.",
         ],
@@ -365,14 +367,49 @@ TASKS = {
         "inputs": {"source": GLB, "part": PART},
     },
     "segment": {
-        "model": "GeoSAM2",
-        "output": "segmented GLB and part masks",
-        "inputs": {
-            "context_id": {"type": "job_id", "job_types": ["views"]},
-            "view": {"type": "int", "min": 0, "max": 11, "default": 0},
-            "parts": {"type": "json_file", "required_flag": True},
-            "split": {"type": "bool", "default": False},
+        "model": "CPU shape segmentation by default, or GeoSAM2 with --parts",
+        "output": "segmented GLB and separate part GLBs by default",
+        "examples": {
+            "cpu_shape": "comfy-bridge segment gear.glb --submit-only",
+            "cpu_shape_part": "comfy-bridge segment SEGMENT_ID --part part_01 --submit-only",
+            "geosam2": "comfy-bridge segment VIEWS_ID --parts points.json --view 0 --split --submit-only",
         },
+        "inputs": {
+            "source": dict(GLB, job_types=GLB["job_types"] + ["views"]),
+            "part": dict(PART, help="CPU only. Select one input part listed in info.parts of a segment ID."),
+            "parts": {"type": "json_file", "default": None,
+                      "help": "Choose GeoSAM2. Supply a points JSON file and use a views ID as the source."},
+            "view": {"type": "int", "min": 0, "max": 11, "default": 0,
+                     "help": "GeoSAM2 view index, requires --parts."},
+            "split": {"type": "bool", "default": True,
+                      "help": "Export separate GLBs. Always on for CPU. With --parts it defaults to off."},
+        },
+        "constraints": {
+            "default_engine": "cpu_shape",
+            "by_engine": {
+                "cpu_shape": {
+                    "source": GLB,
+                    "omit": ["parts", "view"],
+                    "split": True,
+                    "part_requires": "segment",
+                    "outputs": ["generated.glb", "face-labels.npy", "segment-report.json", "part-*.glb"],
+                },
+                "geosam2": {
+                    "source": {"type": "job_id", "job_types": ["views"]},
+                    "required": ["parts"],
+                    "omit": ["part"],
+                    "split_default": False,
+                    "view_default": 0,
+                },
+            },
+        },
+        "rules": [
+            "For automatic CPU shape segmentation use a static GLB or a trellis, multiview or segment ID. "
+            "No view renders or point prompts are needed.",
+            "The worker groups existing faces by geometry. Review the boundaries before using the parts.",
+            "Read info.parts for the names and filenames. Use --part NAME with a split segment ID to process one part.",
+            "For GeoSAM2 run views first, then pass its ID with --parts. Add --split to export separate GLBs.",
+        ],
     },
 }
 MAX_FILE = 511 * 1024**2
@@ -423,7 +460,7 @@ def catalog():
             "--out": "local parent directory, default ./comfy-bridge-results",
         },
         "max_upload_bytes": MAX_FILE,
-        "examples_only": ["workflows/3d/trellis-native.json"],
+        "examples_only": ["workflows/3d/trellis-native.json", "workflows/3d/segment-geosam2.json"],
     }
 
 
@@ -448,6 +485,9 @@ def add_inputs(parser, task):
             kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
             kwargs["default"] = None
+        if task == "segment" and name in ("view", "split"):
+            # Distinguish explicit --view 0 and --no-split from engine-specific defaults.
+            kwargs["default"] = None
         if spec.get("required_flag"):
             kwargs["required"] = True
         if "choices" in spec:
@@ -471,7 +511,7 @@ def add_inputs(parser, task):
             )
         if "help" in spec:
             kwargs["help"] = (spec["help"] + " " + kwargs.get("help", "")).strip()
-        if spec.get("default") is not None:
+        if spec.get("default") is not None and not (task == "segment" and name == "split"):
             summary = kwargs.get("help", "")
             default = repr(spec["default"])
             if task == "transition" and name in ("seed", "seconds", "prompt"):
@@ -481,7 +521,7 @@ def add_inputs(parser, task):
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
-    if task in ("trellis", "multiview"):
+    if task in ("trellis", "multiview", "segment"):
         # Keep the example copyable even when argparse would split --submit-only.
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         examples = TASKS[task]["examples"]
@@ -499,6 +539,12 @@ def add_inputs(parser, task):
             + "\nPixal3D, one image\n" + examples["pixal3d_single"]
             + "\nPixal3D, front and back\n" + examples["pixal3d_front_back"]
             + "\nUse both images for UltraTex too\n" + examples["trellis_front_back_ultratex"]
+        )
+    elif task == "segment":
+        parser.description = (
+            "Automatic CPU shape segmentation (default)\n" + examples["cpu_shape"]
+            + "\nProcess a part from an earlier split\n" + examples["cpu_shape_part"]
+            + "\nGeoSAM2 with points on a rendered view\n" + examples["geosam2"]
         )
 
 
@@ -551,6 +597,19 @@ def check_face_support(node, target, quality=None):
         field="quality",
         exit_code=3,
     )
+
+
+def check_shape_support(node):
+    """Reject legacy GeoSAM2-only workers before uploading a GLB."""
+    for key in ("file", "part"):
+        if _node_input(node, key)[0] != "STRING":
+            raise BridgeError(
+                "NODE_INCOMPATIBLE",
+                "Update the worker to run automatic CPU shape segmentation. "
+                "This segment node does not advertise the " + key + " input.",
+                field=key,
+                exit_code=3,
+            )
 
 
 def prepare_texture(node, params):
@@ -662,13 +721,33 @@ def parts_file(name):
 def validate(args):
     params, uploads, dependencies = {}, {}, {}
     preset = {}
+    inputs = TASKS[args.cmd]["inputs"]
+    if args.cmd == "segment":
+        if args.parts is not None:
+            if args.part:
+                invalid("Use --part only for automatic CPU segmentation. Omit it with --parts.", "part")
+            if not JOB_ID.fullmatch(args.source):
+                invalid("GeoSAM2 needs a completed views ID with --parts. Omit --parts for a GLB.", "source")
+            params["context_id"] = args.source
+            dependencies[args.source] = ["views"]
+            params["split"] = bool(args.split)
+            inputs = {key: inputs[key] for key in ("parts", "view")}
+        else:
+            if args.view is not None:
+                invalid("--view requires a views ID and --parts for GeoSAM2.", "view")
+            if args.split is False:
+                invalid("CPU shape segmentation always exports part GLBs. Omit --no-split.", "split")
+            params["split"] = inputs["split"]["default"]
+            inputs = {"source": GLB, "part": PART}
     if args.cmd in ("trellis", "multiview") and args.quality is not None:
         constraints = TASKS[args.cmd]["constraints"]
         if args.cmd == "multiview":
             constraints = constraints["by_engine"][args.engine]
         preset = constraints["quality_defaults"][args.quality]
-    for key, spec in TASKS[args.cmd]["inputs"].items():
+    for key, spec in inputs.items():
         value = getattr(args, key)
+        if args.cmd == "segment" and key == "view" and value is None:
+            value = spec["default"]
         if key == "texture_tilt" and value is None:
             # Resolve with the worker schema in prepare_texture, before uploading.
             continue
@@ -748,7 +827,7 @@ def validate(args):
             invalid("--fov is only supported by Pixal3D.", "fov")
     if args.cmd == "transition" and 0 < params["seconds"] < 0.4:
         invalid("Use 0.4 to 6 seconds for Kimodo or omit --seconds.", "seconds")
-    if args.cmd in ("rig", "views") and args.part:
+    if args.cmd in ("rig", "views", "segment") and args.part:
         if args.cmd == "rig" and args.mode == "weights":
             invalid(
                 "A split part has no bound skin. Use --mode auto or omit --part.",
@@ -757,7 +836,7 @@ def validate(args):
         if not dependencies or not re.fullmatch(
             r"[a-zA-Z][a-zA-Z0-9._-]{0,63}", args.part
         ):
-            invalid("--part requires a split segment ID and a valid part name.")
+            invalid("--part requires a split segment ID and a valid part name.", "part")
         dependencies[args.source] = ["segment"]
     if args.cmd == "rig" and dependencies and not args.part:
         dependencies[args.source] = (

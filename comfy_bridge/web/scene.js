@@ -242,6 +242,22 @@ export function partColor(name, parts) {
   return colors[index] || "hsl(" + ((index * 137.5) % 360) + ", 84%, 65%)";
 }
 
+function segmentName(mesh, root, parser, parts) {
+  // GeoSAM2 tags nodes. CPU splits can name the mesh alone, and GLTFLoader
+  // may rename it or create a child mesh for each material.
+  for (let node = mesh; node && node !== root; node = node.parent) {
+    const label = node.userData?.asset_part;
+    if (typeof label === "string") return label === "unclassified" ? null : label;
+    const index = parser.associations.get(node)?.meshes;
+    const meshName = parser.json.meshes?.[index]?.name;
+    for (const name of [node.userData?.name, node.name, meshName]) {
+      if (name === "unclassified") return null;
+      if (name && Object.hasOwn(parts, name)) return name;
+    }
+  }
+  return null;
+}
+
 export async function panel(el, key, raw, clip, ratio = 1, parts = {}) {
   const canvas = document.createElement("canvas");
   const gl = new T.WebGLRenderer({
@@ -350,25 +366,8 @@ export async function panel(el, key, raw, clip, ratio = 1, parts = {}) {
       if (!m.isMesh) return;
       if (!m.geometry.attributes.normal) m.geometry.computeVertexNormals();
       const base = m.material;
-      let node = m,
-        part = false;
-      while (node) {
-        const label = node.userData?.asset_part;
-        if (typeof label === "string") {
-          part = label === "unclassified" ? false : label;
-          break;
-        }
-        if (
-          node.name &&
-          !/^unclassified/i.test(node.name) &&
-          node !== model &&
-          node.type !== "Scene" &&
-          !/^Scene|^RootNode/i.test(node.name)
-        )
-          part = node.name;
-        node = node.parent;
-      }
-      if (key === "segment" && part) {
+      const part = key === "segment" && segmentName(m, model, input.parser, parts);
+      if (part) {
         m.material = mat(partColor(part, parts), 0.52, 0.05);
         m.material.side = T.DoubleSide;
         m.material.emissive.copy(m.material.color).multiplyScalar(0.07);
@@ -376,9 +375,6 @@ export async function panel(el, key, raw, clip, ratio = 1, parts = {}) {
       }
       if (key === "rig") {
         base.color.multiplyScalar(0.58);
-      }
-      if (key === "segment" && !part) {
-        base.color.multiplyScalar(0.74);
       }
       if (base.transparent) {
         base.depthWrite = false;
@@ -435,6 +431,8 @@ export async function panel(el, key, raw, clip, ratio = 1, parts = {}) {
     draw();
   }
   function wire(value) {
+    for (const [, base, highlight] of materialCache)
+      base.wireframe = highlight.wireframe = value;
     model?.traverse((m) => {
       if (m.isMesh && m.material) m.material.wireframe = value;
     });

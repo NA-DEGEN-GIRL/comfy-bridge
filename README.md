@@ -58,11 +58,12 @@ comfy-bridge fetch JOB_ID --out ./assets
 comfy-bridge kimodo "A person walks forward at a relaxed pace." --seconds 2 --out ./assets
 comfy-bridge gemx walk.mp4 --camera static --postprocess --submit-only
 comfy-bridge rig mesh.glb --submit-only
+comfy-bridge segment item.glb --submit-only
 comfy-bridge views mesh.glb --submit-only
 comfy-bridge segment VIEWS_ID --view 0 --parts points.json --submit-only
 ```
 
-Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed trellis, multiview or segment IDs can replace GLB paths for `rig` and `views`. The same ID works on both clients connected to the same gateway. Windows uses a no-replace rename for downloads. On Linux use a filesystem with hard-link support, such as ext4.
+Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed trellis, multiview or segment IDs can replace GLB paths for `rig`, `views` and automatic `segment`. The same ID works on both clients connected to the same gateway. Windows uses a no-replace rename for downloads. On Linux use a filesystem with hard-link support, such as ext4.
 
 | Command | Model or step | Result |
 | --- | --- | --- |
@@ -73,7 +74,8 @@ Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Eve
 | `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
 | `rig` | SkinTokens from a mesh | Skinned GLB |
 | `views` | GeoSAM2 preparation | Twelve 1024 × 1024 views |
-| `segment` | GeoSAM2 with a views ID and point prompts | Segmented GLB and masks |
+| `segment` | CPU shape splitting from a static GLB or mesh job ID | Grouped GLB and individual parts |
+| `segment --parts` | GeoSAM2 with a views ID and point prompts | Segmented GLB and masks, individual parts with `--split` |
 
 Pick points on the selected view. Supply 1–32 named parts in a UTF-8 JSON array, each with 1–64 positive pixels and up to 64 optional negatives. Pixel coordinates range from 0 to 1023.
 
@@ -304,11 +306,20 @@ comfy-bridge transition WALK_ID DANCE_ID --engine kimodo --seconds 1 --prompt "S
 comfy-bridge transition CLIP_ID CLIP_ID --engine kimodo --end-frame 14 --start-frame 45 --placement world --seconds 1 --submit-only
 ```
 
-**Rigs and parts.** `rig --mode auto` creates a draft skeleton and weights. With a compatible existing rig, `--mode weights` keeps the input hierarchy and bind transforms. Review deformations separately. `segment --split` also exports named subsets as GLBs and records their filenames in `info.parts`. Use the part name for follow-up jobs. The cut follows existing faces and may have open boundaries. It does not generate caps or hidden geometry.
+**Automatic rigging.** `rig model.glb` runs SkinTokens in auto mode to create a draft skeleton and weights. With a compatible existing rig, `--mode weights` keeps the input hierarchy and bind transforms. Review deformations separately.
+
+**Automatic parts.** Since CLI 1.10.0, `segment item.glb` on a matching worker runs CPU shape splitting directly on a static, uncompressed triangle GLB. The gateway still schedules a ComfyUI worker. There is no view rendering, point selection or model inference. The cut follows existing faces and may have open boundaries. It does not generate caps or hidden geometry.
+
+The result includes `generated.glb` with named parts, one GLB per part, `face-labels.npy` and `segment-report.json`. Read `info.parts` for the filenames and face counts. Names such as `part_01` follow decreasing triangle count. Inspect the actual parts before assigning meaning to them. A single part can be the correct result for a simple shape. The receipt includes a warning in this case.
+
+**Point-guided parts.** For GeoSAM2, run `views` first and pass the resulting ID with `--parts points.json`. Add `--split` to export individual GLBs. Both methods accept part names for follow-up jobs.
 
 ```sh
-comfy-bridge rig model.glb --postprocess --beams 2 --submit-only
+comfy-bridge rig model.glb --submit-only
+comfy-bridge segment item.glb --out ./assets
+comfy-bridge segment SEGMENT_ID --part part_01 --out ./assets
 comfy-bridge rig RIG_ID --mode weights --postprocess --submit-only
+comfy-bridge views item.glb --submit-only
 comfy-bridge segment VIEWS_ID --view 0 --parts points.json --split --submit-only
 comfy-bridge views SEGMENT_ID --part handle --submit-only
 comfy-bridge rig SEGMENT_ID --part handle --submit-only

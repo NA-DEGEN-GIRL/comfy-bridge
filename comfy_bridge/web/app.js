@@ -31,7 +31,6 @@ const engines = {
   gemx: "GEM-X",
   rig: "SkinTokens",
   views: "Blender",
-  segment: "GeoSAM2",
 };
 const tasks = {
   trellis: "이미지 한 장으로 생성",
@@ -60,15 +59,14 @@ const label = (j) =>
     j.id.slice(0, 6);
 const category = (j) =>
   Object.keys(groups).find((g) => groups[g].includes(j.task)) || "모두";
-const engine = (j) =>
-  engines[j.task] ||
-  (j.task === "transition"
-    ? j.info.engine === "kimodo"
-      ? "Kimodo"
-      : "MotionBricks"
-    : (j.info.engine || "").toLowerCase().includes("pixal")
-      ? "Pixal3D"
-      : "TRELLIS.2");
+const cpuShape = (j) => j.task === "segment" && j.info.engine === "cpu_shape";
+function engine(j) {
+  if (j.task === "segment") return cpuShape(j) ? "CPU 형상 분리" : "GeoSAM2";
+  if (j.task === "transition")
+    return j.info.engine === "kimodo" ? "Kimodo" : "MotionBricks";
+  return engines[j.task] ||
+    ((j.info.engine || "").toLowerCase().includes("pixal") ? "Pixal3D" : "TRELLIS.2");
+}
 const num = (n) => Number(n).toLocaleString("ko-KR");
 const material = (mode) =>
   mode === "ultratex" ? "UltraTex" : mode === "native" ? "기본 재질" : null;
@@ -210,6 +208,11 @@ function command(j) {
       /^[\p{L}\p{M}\p{N} .,?_-]+$/u.test(v) ? '"' + v + '"' : '"YOUR_PROMPT"';
   if (j.note.command) return j.note.command;
   let s = "comfy-bridge " + j.task;
+  if (cpuShape(j)) {
+    s += " " + (j.info.source_id || "model.glb");
+    if (p.part) s += " --part " + p.part;
+    return s + " --submit-only";
+  }
   if (j.task === "kimodo") s += " " + q(p.prompt || "motion");
   if (j.task === "gemx") s += " input.mp4";
   if (j.task === "trellis") s += " front.png";
@@ -295,7 +298,9 @@ function details(j = active) {
   const lead = create("div");
   lead.append(
     create("div", "model", engine(j)),
-    create("p", "intro", j.note.caption || tasks[j.task] || ""),
+    create("p", "intro", j.note.caption || (cpuShape(j)
+      ? "메시의 연결과 굴곡을 따라 부품을 자동으로 나눴어요."
+      : tasks[j.task] || "")),
   );
   out.append(lead);
   if (q.prompt) {
@@ -336,6 +341,8 @@ function details(j = active) {
     row(stats, "기존 뼈대 보존", info.preserved_bind ? "예" : "새로 생성");
   }
   if (info.faces) row(stats, "원본 삼각형", num(info.faces) + "개");
+  if (cpuShape(j) && info.parts)
+    row(stats, "자동 분리", num(Object.keys(info.parts).length) + "개 부품");
   if (info.parts)
     for (const [name, r] of Object.entries(info.parts))
       row(
@@ -389,7 +396,7 @@ function details(j = active) {
     out.append(checks);
   }
   let img = match(j, /^input-.*\.png$/);
-  if (j.task === "segment") img = match(j, /^mask-preview-.*\.png$/);
+  if (j.task === "segment" && !cpuShape(j)) img = match(j, /^mask-preview-.*\.png$/);
   if (j.task === "views") img = match(j, /^color_.*\.png$/);
   const still = extra(j, ".input.png");
   if (img.length || still) {
@@ -398,7 +405,7 @@ function details(j = active) {
       create(
         "h3",
         "",
-        j.task === "segment"
+        j.task === "segment" && !cpuShape(j)
           ? "시점별 마스크"
           : j.task === "views"
             ? "시점 선택"
@@ -431,14 +438,16 @@ function details(j = active) {
   }
   if (j.task === "segment" && info.parts && Object.keys(info.parts).length) {
     const box = create("div");
-    box.append(create("h3", "", "분리한 메시"));
+    box.append(create("h3", "", "부품별 보기"));
     const opts = create("select");
+    opts.setAttribute("aria-label", "표시할 부품");
     opts.style.width = "100%";
-    opts.append(new Option("전체 모델", "generated.glb"));
+    opts.append(new Option("전체 부품", "generated.glb"));
     for (const [name, r] of Object.entries(info.parts))
-      opts.append(
-        new Option(name === "unclassified" ? "나머지 면" : name, r.filename),
-      );
+      if (r.filename && has(j, r.filename))
+        opts.append(
+          new Option(name === "unclassified" ? "나머지 면" : name, r.filename),
+        );
     opts.value = (j === active && selectedFile) || "generated.glb";
     opts.onchange = () => {
       active = j;
@@ -484,7 +493,7 @@ function details(j = active) {
   idline.append(create("span", "", "작업 ID"), bid);
   report.append(idline, create("code", "code", j.id));
   out.append(report);
-  if (q.parts) {
+  if (!cpuShape(j) && q.parts) {
     const d = create("details", "files");
     d.append(
       create("summary", "", "선택에 쓴 좌표"),
@@ -691,13 +700,15 @@ async function render() {
   $("wire").hidden = isMotion(active);
   $("wire").classList.remove("active");
   $("turn").classList.remove("active");
-  $("colour").hidden = ![active, second].some(
-    (j) => j && ["rig", "segment"].includes(j.task),
+  const showRig = [active, second].some((j) => j?.task === "rig");
+  const showParts = [active, second].some(
+    (j) => j?.task === "segment" && (j !== active || !selectedFile?.startsWith("part-")),
   );
+  $("colour").hidden = !showRig && !showParts;
   $("colour").classList.add("active");
-  $("colour").textContent = [active, second].some((j) => j?.task === "rig")
-    ? "뼈대 표시"
-    : "선택 강조";
+  $("colour").textContent = showRig
+    ? (showParts ? "뼈대와 부품 색상" : "뼈대 표시")
+    : "부품별 색상";
   $("hint").textContent = isMotion(active)
     ? "77관절 동작 미리보기 · 드래그로 회전"
     : active.task === "views"
