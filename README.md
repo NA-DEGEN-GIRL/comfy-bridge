@@ -56,11 +56,9 @@ comfy-bridge status JOB_ID
 comfy-bridge status JOB_ID --wait 60
 comfy-bridge fetch JOB_ID --out ./assets
 comfy-bridge kimodo "A person walks forward at a relaxed pace." --seconds 2 --out ./assets
-comfy-bridge gemx walk.mp4 --camera static --postprocess --submit-only
+comfy-bridge gemx walk.mp4 --submit-only
 comfy-bridge rig mesh.glb --submit-only
 comfy-bridge segment item.glb --submit-only
-comfy-bridge views mesh.glb --submit-only
-comfy-bridge segment VIEWS_ID --view 0 --parts points.json --submit-only
 ```
 
 Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Every input is read on the calling computer. Fetch writes into `OUT/ID/` on that computer. Completed trellis, multiview or segment IDs can replace GLB paths for `rig`, `views` and automatic `segment`. The same ID works on both clients connected to the same gateway. Windows uses a no-replace rename for downloads. On Linux use a filesystem with hard-link support, such as ext4.
@@ -69,19 +67,17 @@ Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Eve
 | --- | --- | --- |
 | `trellis` | TRELLIS.2 from PNG, JPEG or WebP | Textured GLB |
 | [`multiview`](#prepare-multiple-views) | TRELLIS.2 by default (2–4 views) or explicit Pixal3D (1–4 views) | Textured GLB, metrics, inputs |
+| [`gemx`](#choose-motion-inputs) | **GEM-X** for motion extraction from a single-person video | NPZ, JSON and PT |
 | `kimodo` | Kimodo from a motion description | BVH, NPZ and JSON |
-| `gemx` | GEM-X from a single-person video | NPZ, JSON and PT |
 | `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
-| `rig` | SkinTokens from a mesh | Skinned GLB |
-| `views` | GeoSAM2 preparation | Twelve 1024 × 1024 views |
-| `segment` | CPU shape splitting from a static GLB or mesh job ID | Grouped GLB and individual parts |
+| [`rig`](#rig-a-mesh) | **SkinTokens** from a mesh | Skinned GLB |
+| [`segment`](#split-a-mesh-into-parts) | **CPU shape splitting** by default from a static GLB or mesh job ID | Grouped GLB and individual parts |
+| `views` | Optional GeoSAM2 preparation | Twelve 1024 × 1024 views |
 | `segment --parts` | GeoSAM2 with a views ID and point prompts | Segmented GLB and masks, individual parts with `--split` |
 
-Pick points on the selected view. Supply 1–32 named parts in a UTF-8 JSON array, each with 1–64 positive pixels and up to 64 optional negatives. Pixel coordinates range from 0 to 1023.
-
-```json
-[{"name":"handle","positive_points":[[500,510]],"negative_points":[[100,100]]}]
-```
+Choose the command that matches the input. These jobs are independent.
+For automatic splitting, run `segment` directly. Only [point-guided splitting](#optional-point-guided-splitting)
+needs `views` and a points file.
 
 The command catalog is offline. Only task submission wakes a sleeping backend. The gateway owns GPU selection, locking and idle shutdown. Change hardware using the existing server administration tools when idle. The bridge never chooses another GPU on a busy response.
 
@@ -298,7 +294,31 @@ Open the loopback URL in the JSON response. Use `--listen-port 0` to request a f
 
 ## Choose motion inputs
 
-**Motion.** Use two completed Kimodo, GEM-X or transition job IDs. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
+### Extract motion from a video
+
+Use **GEM-X** for a video of one person. A single command submits the video,
+waits for the worker and downloads the motion.
+
+```sh
+comfy-bridge gemx walk.mp4 --out ./assets
+```
+
+The defaults are `--camera static` and `--postprocess`. The job runs GEM-X
+without an additional RTMPose-X or MediaPipe check. For a moving camera,
+use `--camera background` to estimate camera motion from the background.
+Use `--no-postprocess` only when you want the raw estimate.
+
+Read `motion.npz` with `motion-info.json` and inspect the joints in
+`motion-preview.json` when available. Use the output frame rate from `receipt.json` when
+comparing with the source video. Match elapsed time if the frame rates differ.
+The motion is independent of the character mesh. Apply it to a compatible
+rig in your animation workflow and check hand contact and body intersections
+on the posed character.
+
+### Generate or join motion
+
+Use `kimodo` to generate motion from text. To join clips, pass two completed
+Kimodo, GEM-X or transition job IDs to `transition`. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
 
 ```sh
 comfy-bridge transition WALK_ID DANCE_ID --engine motionbricks --submit-only
@@ -306,19 +326,55 @@ comfy-bridge transition WALK_ID DANCE_ID --engine kimodo --seconds 1 --prompt "S
 comfy-bridge transition CLIP_ID CLIP_ID --engine kimodo --end-frame 14 --start-frame 45 --placement world --seconds 1 --submit-only
 ```
 
-**Automatic rigging.** `rig model.glb` runs SkinTokens in auto mode to create a draft skeleton and weights. With a compatible existing rig, `--mode weights` keeps the input hierarchy and bind transforms. Review deformations separately.
+## Rig a mesh
 
-**Automatic parts.** Since CLI 1.10.0, `segment item.glb` on a matching worker runs CPU shape splitting directly on a static, uncompressed triangle GLB. The gateway still schedules a ComfyUI worker. There is no view rendering, point selection or model inference. The cut follows existing faces and may have open boundaries. It does not generate caps or hidden geometry.
-
-The result includes `generated.glb` with named parts, one GLB per part, `face-labels.npy` and `segment-report.json`. Read `info.parts` for the filenames and face counts. Names such as `part_01` follow decreasing triangle count. Inspect the actual parts before assigning meaning to them. A single part can be the correct result for a simple shape. The receipt includes a warning in this case.
-
-**Point-guided parts.** For GeoSAM2, run `views` first and pass the resulting ID with `--parts points.json`. Add `--split` to export individual GLBs. Both methods accept part names for follow-up jobs.
+SkinTokens creates a draft skeleton and skin weights by default. To keep
+an existing compatible skeleton and bind transforms, use `--mode weights`
+with a skinned GLB or the ID of a completed rig job.
 
 ```sh
 comfy-bridge rig model.glb --submit-only
+comfy-bridge rig RIG_ID --mode weights --postprocess --submit-only
+```
+
+## Split a mesh into parts
+
+**CPU shape splitting** (`cpu_shape`) is the default since CLI 1.10.0.
+Pass a static, uncompressed triangle GLB or a completed mesh job ID.
+The gateway still schedules a ComfyUI worker. The worker groups existing
+triangles by geometry on its CPU, without rendering views, picking points
+or running a model. Cut boundaries can be open. No caps or hidden surfaces
+are generated.
+
+```sh
 comfy-bridge segment item.glb --out ./assets
 comfy-bridge segment SEGMENT_ID --part part_01 --out ./assets
-comfy-bridge rig RIG_ID --mode weights --postprocess --submit-only
+```
+
+The result includes `generated.glb` with all parts, one GLB per part,
+`face-labels.npy` and `segment-report.json`. Display the grouped GLB on
+its own to avoid duplicate geometry. In the receipt, check `info.engine`
+and read `info.parts` for filenames and face counts. The largest part is
+`part_01`. Inspect the shapes before assigning names such as “handle”.
+A one-part result is valid and carries a warning.
+
+### Optional point-guided splitting
+
+Use GeoSAM2 only when you have points identifying the desired parts.
+Run `views` first. Pick points on one of the rendered views and save
+`points.json` as a UTF-8 array of 1–32 named parts. Each part needs 1–64
+positive points and can have up to 64 negative points. Pixel coordinates
+range from 0 to 1023.
+
+```json
+[{"name":"handle","positive_points":[[500,510]],"negative_points":[[100,100]]}]
+```
+
+Pass the completed views ID and `--parts points.json` to select GeoSAM2.
+Add `--split` to export individual GLBs. For either method, use the singular
+`--part NAME` with a segmentation ID to select one exported part later.
+
+```sh
 comfy-bridge views item.glb --submit-only
 comfy-bridge segment VIEWS_ID --view 0 --parts points.json --split --submit-only
 comfy-bridge views SEGMENT_ID --part handle --submit-only

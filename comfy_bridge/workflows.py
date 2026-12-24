@@ -330,6 +330,13 @@ TASKS = {
     "gemx": {
         "model": "GEM-X",
         "output": "motion NPZ, JSON and PT",
+        "examples": {"video": "comfy-bridge gemx walk.mp4 --submit-only"},
+        "rules": [
+            "Use GEM-X for one person in one video. The defaults are a static camera and postprocessing on.",
+            "No separate pose validation job is required.",
+            "Read motion.npz with motion-info.json. Inspect motion-preview.json if present.",
+            "Use info.fps and info.frames from the receipt. Retarget to the character rig separately.",
+        ],
         "inputs": {
             "source": {
                 "type": "source",
@@ -339,8 +346,9 @@ TASKS = {
                 "type": "text",
                 "choices": ["static", "background"],
                 "default": "static",
+                "help": "Use static for a fixed camera or background for camera motion.",
             },
-            "postprocess": {"type": "bool", "default": True},
+            "postprocess": {"type": "bool", "default": True, "help": "Apply GEM-X postprocessing."},
         },
     },
     "rig": {
@@ -406,7 +414,9 @@ TASKS = {
         "rules": [
             "For automatic CPU shape segmentation use a static GLB or a trellis, multiview or segment ID. "
             "No view renders or point prompts are needed.",
-            "The worker groups existing faces by geometry. Review the boundaries before using the parts.",
+            "The gateway schedules a worker even for CPU splitting. Check info.engine for cpu_shape.",
+            "The worker groups existing faces by geometry. A single part is valid. Names follow face count.",
+            "View generated.glb alone or view the separate parts to avoid duplicate geometry.",
             "Read info.parts for the names and filenames. Use --part NAME with a split segment ID to process one part.",
             "For GeoSAM2 run views first, then pass its ID with --parts. Add --split to export separate GLBs.",
         ],
@@ -521,7 +531,7 @@ def add_inputs(parser, task):
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
-    if task in ("trellis", "multiview", "segment"):
+    if task in ("trellis", "multiview", "gemx", "segment"):
         # Keep the example copyable even when argparse would split --submit-only.
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         examples = TASKS[task]["examples"]
@@ -540,6 +550,8 @@ def add_inputs(parser, task):
             + "\nPixal3D, front and back\n" + examples["pixal3d_front_back"]
             + "\nUse both images for UltraTex too\n" + examples["trellis_front_back_ultratex"]
         )
+    elif task == "gemx":
+        parser.description = "Extract motion from a single-person video with GEM-X\n" + examples["video"]
     elif task == "segment":
         parser.description = (
             "Automatic CPU shape segmentation (default)\n" + examples["cpu_shape"]

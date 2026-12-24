@@ -1175,6 +1175,31 @@ class BridgeTests(unittest.TestCase):
             self.call("transition", RID, RID, "--engine", "kimodo", *extra, expected=2)
         self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
 
+    def test_gemx_documented_video_defaults(self):
+        spec = self.invoke("capabilities")["data"]["tasks"]["gemx"]
+        self.assertEqual(spec["model"], "GEM-X")
+        example = spec["examples"]["video"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            parser().parse_args(["gemx", "--help"])
+        self.assertIn(example, out.getvalue())
+        self.assertIn("motion-preview.json", out.getvalue())
+        self.assertFalse(self.server.calls)
+
+        _, command, filename, submit = example.split()
+        path = self.root / filename
+        path.write_bytes(CONTENT)
+        job = self.call(command, str(path), submit)["data"]
+        self.assertEqual(job["task"], "gemx")
+        self.assertEqual(set(self.server.prompt), {"1"})
+        node = self.server.prompt["1"]
+        self.assertEqual(node["class_type"], "Comfy3D_gemx")
+        self.assertEqual(node["inputs"], {
+            "file": next(iter(self.server.uploads)), "camera": "static",
+            "postprocess": True, "request_id": job["id"],
+        })
+        self.assertEqual([p for m, p, _ in self.server.calls if m == "POST"], ["upload/image", "prompt"])
+
     def test_segmentation_and_rig_defaults_in_catalog_and_help(self):
         catalog = self.invoke("capabilities")["data"]
         tasks = catalog["tasks"]

@@ -2,7 +2,7 @@
 
 import re
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 JOB_ID = re.compile(r"[a-f0-9]{32}")
 
 
