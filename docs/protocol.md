@@ -130,13 +130,14 @@ MV-Adapter pass fails, auto can retain the native material with a warning.
 Explicit `mv-adapter` and `ultratex` require success. Explicit `native`
 skips retexturing. Only explicit `ultratex` runs UltraTex.
 
-CLI 1.11.0 checks the advertised `texture` input before uploading. For
+CLI 1.12.0 checks the advertised inputs before uploading. For
 `auto` and `mv-adapter` a list or `COMBO` options array must explicitly
-include both the requested mode and `mv-adapter`. An untyped legacy `STRING`
-cannot establish which method auto will run. The CLI still accepts `STRING`
-for explicit `native` or `ultratex`. Unsupported modes fail before upload
-with `NODE_INCOMPATIBLE` and `data.submitted: false`. The client never
-retries a prompt automatically.
+include both the requested mode and `mv-adapter`. These modes also require
+a `BOOLEAN` input named `texture_seam_correction`, even for an explicit
+opt-out. An untyped legacy `STRING` cannot establish which method auto will
+run. The CLI still accepts `STRING` for explicit `native` or `ultratex`.
+An incompatible worker fails preflight with `NODE_INCOMPATIBLE` and
+`data.submitted: false`. The client never retries a prompt automatically.
 
 Use `info.texture.requested` and `info.texture.applied` in the receipt to
 distinguish the request from the delivered material. Applied values include
@@ -158,6 +159,29 @@ For a completed pass `info.texture.inference` records `views=["front"]`,
 `atlas`. The texture seed is independent of the CLI's mesh seed. The
 rendered view size stays at 1024 when the atlas changes. See
 `info.mesh.texture_sizes` for the delivered maps after size enforcement.
+
+For `auto` and `mv-adapter` the CLI sends `texture_seam_correction` as a
+JSON boolean. Omission or `--texture-seam-correction` sends `true`.
+`--no-texture-seam-correction` sends `false`. With explicit `native` or
+`ultratex` the CLI omits the input and rejects either flag before connecting
+with `INVALID_INPUT` and `data.submitted: false`. When `auto` delivers
+`native`, the MV-Adapter correction does not apply.
+
+The default CPU correction reduces color discontinuities between views
+along the mesh surface. It changes only base color and preserves geometry,
+UVs, metallic and roughness. Fine contrast may soften and local colors may
+shift. To confirm the result, check `info.texture.applied` first. For
+`mv-adapter`, read these fields in `info.texture.inference`.
+
+| Field | Meaning |
+| --- | --- |
+| `seam_correction` | Boolean indicating whether the correction ran. |
+| `seam_method` | `"surface-gradient-v1"` when enabled, `null` when disabled. |
+| `seam_s` | Time spent on seam correction in seconds. |
+
+The GLB also records `asset.extras.comfy_bridge.seam_correction` and
+`asset.extras.comfy_bridge.seam_method`. Missing fields in older outputs
+leave the correction status unknown.
 
 ### UltraTex
 

@@ -147,9 +147,9 @@ uses the same padded framing. For direct ComfyUI calls see the
 
 ## Choose the texture pass
 
-With CLI 1.11.0 and the updated worker, `trellis` and `multiview` default
-to **MV-Adapter 1024** through `--texture auto`, including single-image
-Pixal3D. UltraTex runs only when explicitly selected.
+With CLI 1.12.0 and the updated worker, `trellis` and `multiview` default
+to **MV-Adapter 1024 with seam correction** through `--texture auto`,
+including single-image Pixal3D. UltraTex runs only when explicitly selected.
 
 | Option | Result |
 | --- | --- |
@@ -161,6 +161,7 @@ Pixal3D. UltraTex runs only when explicitly selected.
 ```sh
 comfy-bridge trellis front.png --out ./experiments
 comfy-bridge trellis front.png --texture mv-adapter --atlas 2048 --out ./experiments
+comfy-bridge trellis front.png --no-texture-seam-correction --out ./experiments
 comfy-bridge trellis front.png --texture native --out ./experiments
 comfy-bridge multiview front.png --engine pixal3d --texture ultratex --out ./experiments
 ```
@@ -175,11 +176,24 @@ roughness data. The [quality preset](#choose-mesh-quality) still determines
 the final atlas. For example, single-image TRELLIS.2 `high` uses a 1K
 atlas, and `high --atlas 2048` uses a 2K atlas with the same 1024 px views.
 
-Check `info.texture.applied` in `receipt.json` for the delivered material.
-If auto kept the native material after a failure, inspect
-`info.texture.fallback_reason` and `info.warnings`. Both auto and explicit
-MV-Adapter require a worker that advertises `mv-adapter`. The CLI stops
-before uploading to an older worker that might run UltraTex by default.
+### Control color seams
+
+By default the CPU adjusts base color along the mesh surface to reduce
+visible bands where the six views meet. This can soften fine patterns or
+shift colors locally. The correction leaves geometry, UVs, metallic and
+roughness unchanged. Use `--no-texture-seam-correction` to keep the original
+projection. Both this flag and `--texture-seam-correction` work only with
+`auto` or `mv-adapter`. Omit both for `native` and `ultratex`.
+
+Check `info.texture.applied` in `receipt.json` first. If the result is
+`mv-adapter`, read `seam_correction`, `seam_method` and `seam_s` under
+`info.texture.inference` for the correction status, method and time in
+seconds. If auto kept the native material after a failure, inspect
+`info.texture.fallback_reason` and `info.warnings`.
+
+Before uploading, the CLI checks that the worker advertises `mv-adapter`
+and a `BOOLEAN` input named `texture_seam_correction` for both `auto` and
+`mv-adapter`. Both checks apply even when correction is turned off.
 See [protocol and compatibility](docs/protocol.md#texture-selection).
 The default does not guarantee commercial rights. Check licenses for the
 models, weights and reference assets used in your project.

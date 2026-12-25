@@ -5,6 +5,7 @@
       "file": "",
       "quality": "high",
       "texture": "auto",
+      "texture_seam_correction": true,
       "texture_refs": "front",
       "texture_views": 6,
       "texture_tilt": 0,

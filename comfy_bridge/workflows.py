@@ -28,6 +28,7 @@ TRELLIS_PRESETS = {
 }
 DEFAULT_QUALITY = "high"
 FACE_PRESETS = {name: values["faces"] for name, values in TRELLIS_PRESETS.items()}
+MV_TEXTURE_MODES = ("auto", "mv-adapter")
 MV_ADAPTER_CONSTRAINTS = {
     "reference_view": "front",
     "views": 6,
@@ -37,6 +38,7 @@ MV_ADAPTER_CONSTRAINTS = {
     "steps": 50,
     "cfg": 3,
     "projection": "cpu",
+    "seam_correction_default": True,
     "replaces": ["base_color"],
     "preserves": ["metallic_roughness"],
 }
@@ -105,6 +107,13 @@ MESH_INPUTS = {
         "help": "auto uses the worker default (normally MV-Adapter 1024) with native fallback. "
         "mv-adapter (alias mvadapter) or ultratex requires success. native keeps the engine material.",
     },
+    "texture_seam_correction": {
+        "type": "bool",
+        "default": MV_ADAPTER_CONSTRAINTS["seam_correction_default"],
+        "requires": {"texture": list(MV_TEXTURE_MODES)},
+        "help": "Only for auto or mv-adapter. Correct color seams between MV-Adapter views. "
+        "Use --no-texture-seam-correction to skip this step.",
+    },
     **ULTRATEX_INPUTS,
     "max_size_mb": {
         "type": "float",
@@ -122,6 +131,8 @@ FACE_RULE = (
 TEXTURE_RULE = (
     "MV-Adapter uses the front reference to generate six 1024 px views. "
     "CPU projection replaces base color and preserves metallic and roughness. "
+    "MV-Adapter corrects color seams by default. Use --no-texture-seam-correction "
+    "to keep the original projection. Both seam flags require auto or mv-adapter. "
     "The final atlas follows the mesh settings. Check info.texture.applied and warnings in the receipt. "
     "Only --texture ultratex enables --texture-refs, --texture-views and --texture-tilt. "
     "UltraTex uses only the front image by default. Use --texture-refs all to reuse every input. "
@@ -456,7 +467,7 @@ def catalog():
                 "required": "default" not in param,
             }
             if param["type"] == "bool":
-                args[key]["negative_flag"] = "--no-" + key
+                args[key]["negative_flag"] = "--no-" + key.replace("_", "-")
         commands[name] = dict(spec, inputs=args, node="Comfy3D_" + name)
         if name in ("kimodo", "transition"):
             commands[name]["units"] = {
@@ -513,9 +524,9 @@ def add_inputs(parser, task):
         if "default" in spec:
             kwargs["default"] = spec["default"]
         if task in ("trellis", "multiview") and (
-            name in ("resolution", "atlas", "faces") or name in ULTRATEX_INPUTS
+            name in ("resolution", "atlas", "faces", "texture_seam_correction") or name in ULTRATEX_INPUTS
         ):
-            # Distinguish omitted flags from explicit preset overrides and UltraTex controls.
+            # Distinguish omitted flags from explicit overrides and mode-specific controls.
             kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
             kwargs["default"] = None
@@ -655,7 +666,7 @@ def prepare_texture(node, params):
     for key in ("texture", *ULTRATEX_INPUTS):
         spec = MESH_INPUTS[key]
         kind, options = _node_input(node, key)
-        if key == "texture" and params[key] in ("auto", "mv-adapter"):
+        if key == "texture" and params[key] in MV_TEXTURE_MODES:
             choices = options.get("options") if kind == "COMBO" else kind
             if not isinstance(choices, list) or "mv-adapter" not in choices:
                 raise BridgeError(
@@ -663,6 +674,14 @@ def prepare_texture(node, params):
                     "The worker does not advertise MV-Adapter. Update the worker or select "
                     "--texture native to keep the mesh material.",
                     field=key,
+                    exit_code=3,
+                )
+            if _node_input(node, "texture_seam_correction")[0] != "BOOLEAN":
+                raise BridgeError(
+                    "NODE_INCOMPATIBLE",
+                    "The worker does not advertise MV-Adapter seam correction. "
+                    "Update the worker before using auto or mv-adapter.",
+                    field="texture_seam_correction",
                     exit_code=3,
                 )
         if key == "texture_tilt" and key not in params:
@@ -796,6 +815,11 @@ def validate(args):
         value = getattr(args, key)
         if key in ULTRATEX_INPUTS and value is not None and args.texture != "ultratex":
             invalid(f"--{key.replace('_', '-')} {value} requires --texture ultratex.", key)
+        if key == "texture_seam_correction" and args.texture not in MV_TEXTURE_MODES:
+            if value is not None:
+                flag = "--texture-seam-correction" if value else "--no-texture-seam-correction"
+                invalid(f"{flag} requires --texture auto or --texture mv-adapter.", key)
+            continue
         if args.cmd == "segment" and key == "view" and value is None:
             value = spec["default"]
         if key == "texture_tilt" and value is None:

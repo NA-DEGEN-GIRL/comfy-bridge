@@ -428,7 +428,10 @@ class BridgeTests(unittest.TestCase):
 
     def test_face_options_catalog_and_help(self):
         tasks = self.invoke("capabilities")["data"]["tasks"]
-        mesh_fields = {"quality", "faces", "max_size_mb", "texture", "texture_refs", "texture_views", "texture_tilt"}
+        mesh_fields = {
+            "quality", "faces", "max_size_mb", "texture", "texture_seam_correction",
+            "texture_refs", "texture_views", "texture_tilt",
+        }
         presets = {
             "preview": 6000, "low": 6000, "medium": 15000,
             "high": 30000, "max": 50000, "source": 300000,
@@ -452,6 +455,12 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual((mv["reference_scale"], mv["seed"], mv["steps"], mv["cfg"]), (1.0, 1, 50, 3))
             self.assertEqual(mv["replaces"], ["base_color"])
             self.assertEqual(mv["preserves"], ["metallic_roughness"])
+            self.assertIs(mv["seam_correction_default"], True)
+            correction = inputs["texture_seam_correction"]
+            self.assertEqual(correction["type"], "bool")
+            self.assertIs(correction["default"], True)
+            self.assertEqual(correction["negative_flag"], "--no-texture-seam-correction")
+            self.assertEqual(correction["requires"], {"texture": ["auto", "mv-adapter"]})
             self.assertEqual(inputs["texture_refs"]["choices"], ["front", "all"])
             self.assertEqual(inputs["texture_views"]["choices"], [6, 10])
             tilt = inputs["texture_tilt"]
@@ -483,6 +492,8 @@ class BridgeTests(unittest.TestCase):
             self.assertIn("1000 to 300000", help_text)
             self.assertIn("--texture {auto,mv-adapter,ultratex,native}", help_text)
             self.assertIn("six 1024 px views", help_text)
+            self.assertIn("--texture-seam-correction", help_text)
+            self.assertIn("--no-texture-seam-correction", help_text)
             self.assertIn("--texture-refs {front,all}", help_text)
             self.assertIn("--texture-views {6,10}", help_text)
             self.assertIn("--texture-tilt DEGREES|auto", help_text)
@@ -525,6 +536,7 @@ class BridgeTests(unittest.TestCase):
             "faces": ["INT", {"min": 1000, "max": 300000}],
             "quality": [["preview", "low", "medium", "high", "max", "source"], {"default": "high"}],
             "texture": [["auto", "mv-adapter", "ultratex", "native"], {"default": "auto"}],
+            "texture_seam_correction": ["BOOLEAN", {"default": True}],
             "max_size_mb": ["FLOAT", {"min": 0, "max": 1000000}],
         }
         self.server.node_info = {"input": {"optional": fields}}
@@ -536,6 +548,7 @@ class BridgeTests(unittest.TestCase):
                 original = self.mesh_prompt(cmd)
                 self.assertEqual(original["quality"], "high")
                 self.assertEqual(original["texture"], "auto")
+                self.assertIs(original["texture_seam_correction"], True)
                 self.assertEqual(original["faces"], 30000)
                 self.assertNotIn("max_size_mb", original)
                 self.assertEqual(original["resolution"], 1024)
@@ -666,7 +679,8 @@ class BridgeTests(unittest.TestCase):
                 self.assertTrue(all(m == "GET" for m, _, _ in self.server.calls))
         for schema in (["STRING"], [["default", "low"]], ["COMBO", {"options": ["low"]}]):
             self.server.node_info = {
-                "input": {"optional": {"faces": ["INT"], "texture": [["auto", "mv-adapter"]]},
+                "input": {"optional": {"faces": ["INT"], "texture": [["auto", "mv-adapter"]],
+                                       "texture_seam_correction": ["BOOLEAN"]},
                           "required": {"quality": schema}}
             }
             self.call(*cmd)
@@ -682,10 +696,57 @@ class BridgeTests(unittest.TestCase):
                         "--max-size-mb", "2.25", "--seed", "17",
                     )
                     self.assertEqual(result["texture"], "mv-adapter" if mode == "mvadapter" else mode)
+                    if mode in ("native", "ultratex"):
+                        self.assertNotIn("texture_seam_correction", result)
+                    else:
+                        self.assertIs(result["texture_seam_correction"], True)
                     self.assertEqual((result["quality"], result["faces"]), ("max", 7900))
                     self.assertEqual((result["resolution"], result["seed"]), (1024, 17))
                     self.assertEqual(result.get("atlas"), 2048 if cmd[0] == "trellis" else None)
                     self.assertEqual(result["max_size_mb"], 2.25)
+
+    def test_seam_correction_flags_send_booleans_only_for_mv_adapter(self):
+        self.enable_ultratex()
+        for cmd in self.mesh_commands():
+            for mode in ((), ("--texture", "auto"), ("--texture", "mv-adapter"), ("--texture", "mvadapter")):
+                for flag, enabled in (("--texture-seam-correction", True), ("--no-texture-seam-correction", False)):
+                    with self.subTest(cmd=cmd, mode=mode, flag=flag):
+                        prompt = self.mesh_prompt(cmd, flag, *mode, "--quality", "max", "--faces", "2048")
+                        self.assertIs(prompt["texture_seam_correction"], enabled)
+                        self.assertEqual((prompt["quality"], prompt["faces"], prompt["texture_tilt"]), ("max", 2048, 0))
+
+    def test_seam_correction_rejects_other_modes_offline(self):
+        for cmd in self.mesh_commands():
+            for mode in ("native", "ultratex"):
+                for flag in ("--texture-seam-correction", "--no-texture-seam-correction"):
+                    with self.subTest(cmd=cmd, mode=mode, flag=flag):
+                        failure = self.call(*cmd, "--texture", mode, flag, expected=2)
+                        self.assertEqual(failure["error"]["code"], "INVALID_INPUT")
+                        self.assertEqual(failure["error"]["field"], "texture_seam_correction")
+                        self.assertIn(flag, failure["error"]["message"])
+                        self.assertEqual(failure["data"], {"submitted": False})
+        self.assertFalse(self.server.calls)
+
+    def test_seam_correction_requires_boolean_support_before_upload(self):
+        self.enable_presets()
+        fields = self.server.node_info["input"]["optional"]
+        del fields["texture_seam_correction"]
+        cmd = self.mesh_commands()[0]
+        for schema in (None, [], ["INT"], ["STRING"], [["true", "false"]], ["BOOLEAN", None]):
+            if schema is not None:
+                fields["texture_seam_correction"] = schema
+            for flags in ((), ("--texture", "mv-adapter"), ("--no-texture-seam-correction",)):
+                with self.subTest(schema=schema, flags=flags):
+                    failure = self.call(*cmd, *flags, "--submit-only", expected=3)
+                    self.assertEqual(failure["error"]["code"], "NODE_INCOMPATIBLE")
+                    self.assertEqual(failure["error"]["field"], "texture_seam_correction")
+                    self.assertEqual(failure["data"], {"submitted": False})
+        self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+        del fields["texture_seam_correction"]
+        for mode in ("native", "ultratex"):
+            self.assertNotIn("texture_seam_correction", self.mesh_prompt(cmd, "--texture", mode))
+        self.server.node_info["input"]["required"] = {"texture_seam_correction": ["BOOLEAN", {"default": False}]}
+        self.assertIs(self.mesh_prompt(cmd)["texture_seam_correction"], True)
 
     def test_mv_adapter_and_auto_never_delegate_to_legacy_workers(self):
         self.enable_presets()
