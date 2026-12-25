@@ -139,28 +139,50 @@ Its single-image checkpoint accepts opaque rectangles (32–4096 px on each side
 The worker uses alpha or BiRefNet and centers the foreground with a 1.1 crop
 factor. Inspect `conditioned-front.png` for lost detail.
 
-All supplied views guide geometry. UltraTex uses the same padded framing
-and references only the front image by default.
-Set [`--texture-refs all`](#configure-ultratex) to reuse every
-direction for the material. For direct ComfyUI calls see the
+All supplied views guide geometry. MV-Adapter uses the front image for
+color guidance. To use every direction as a material reference, choose
+[`--texture ultratex --texture-refs all`](#configure-ultratex). UltraTex
+uses the same padded framing. For direct ComfyUI calls see the
 [multiview node inputs](docs/protocol.md#multiview-inputs).
 
 ## Choose the texture pass
 
-Both `trellis` and `multiview` default to `--texture auto`, including
-single-image Pixal3D.
+With CLI 1.11.0 and the updated worker, `trellis` and `multiview` default
+to **MV-Adapter 1024** through `--texture auto`, including single-image
+Pixal3D. UltraTex runs only when explicitly selected.
 
 | Option | Result |
 | --- | --- |
-| **`--texture auto`** | Follow the worker default, normally UltraTex. If the texture pass fails, keep the native material and report a warning. |
+| **`--texture auto`** | Use MV-Adapter unless the worker operator selected `native`. If MV-Adapter fails, keep the native material and report a warning. |
+| `--texture mv-adapter` | Require MV-Adapter. The job fails if it cannot be applied. Also accepts `mvadapter`. |
 | `--texture ultratex` | Require UltraTex. The job fails if it cannot be applied. |
-| `--texture native` | Skip UltraTex and keep the material from the selected mesh engine. |
+| `--texture native` | Keep the material from the selected mesh engine and skip retexturing. |
 
 ```sh
 comfy-bridge trellis front.png --out ./experiments
+comfy-bridge trellis front.png --texture mv-adapter --atlas 2048 --out ./experiments
 comfy-bridge trellis front.png --texture native --out ./experiments
 comfy-bridge multiview front.png --engine pixal3d --texture ultratex --out ./experiments
 ```
+
+### How MV-Adapter uses 1024
+
+MV-Adapter generates six 1024 × 1024 views from the front reference and
+the mesh. The worker uses reference scale 1.0, seed 1, 50 steps and CFG 3.
+The CLI's `--seed` controls the mesh. CPU projection bakes the new base
+color onto the existing UVs and keeps the mesh engine’s metallic and
+roughness data. The [quality preset](#choose-mesh-quality) still determines
+the final atlas. For example, single-image TRELLIS.2 `high` uses a 1K
+atlas, and `high --atlas 2048` uses a 2K atlas with the same 1024 px views.
+
+Check `info.texture.applied` in `receipt.json` for the delivered material.
+If auto kept the native material after a failure, inspect
+`info.texture.fallback_reason` and `info.warnings`. Both auto and explicit
+MV-Adapter require a worker that advertises `mv-adapter`. The CLI stops
+before uploading to an older worker that might run UltraTex by default.
+See [protocol and compatibility](docs/protocol.md#texture-selection).
+The default does not guarantee commercial rights. Check licenses for the
+models, weights and reference assets used in your project.
 
 ### Configure UltraTex
 
@@ -185,14 +207,12 @@ comfy-bridge multiview front.png --left left.png --back back.png --right right.p
 comfy-bridge trellis front.png --texture ultratex --texture-tilt 0 --submit-only
 ```
 
-Use `--texture ultratex` to require this pass. With `--texture auto`, the
-worker can still choose or fall back to native. With `--texture native`,
-omit all three UltraTex flags. The worker skips the entire pass.
+Use these three flags only with `--texture ultratex`. Other modes reject
+them before connecting to the worker, even when set to their defaults.
 On legacy workers without a tilt input, omitting the flag keeps the worker's
 previous setting (usually 0°). Explicit `auto` requires tilt search support.
 
-Look for `info.texture.applied` in `receipt.json` to confirm which material
-the worker delivered. Inspect `info.texture.options` for the requested settings.
+Inspect `info.texture.options` for the requested UltraTex settings.
 For a successful UltraTex pass, `info.texture.inference` records the reference
 names in `views`, the projections in `cameras`, the selected angle in `tilt`
 and automatic search results in `tilt_search` when available.
@@ -203,13 +223,6 @@ keep 0° and record the decision in `tilt_search.reason`. The search
 cannot evaluate color fidelity or eliminate seams. Inspect both unlit color
 and lit material before adopting a setting. The receipt's `replay_texture_args`
 pins the selected options for the same inputs.
-Check `info.texture.fallback_reason` and `info.warnings`
-when present. To switch all auto jobs to native, a worker operator can set
-`<worker-root>/.private/texture-default` to `native`. Explicit modes override
-that setting. Older workers can still run in auto mode without reporting
-texture provenance. See the [compatibility details](docs/protocol.md#texture-selection).
-Keep receipts with experimental outputs and check the licenses for the
-models and weights involved before using assets in a release.
 
 ## Choose mesh quality
 

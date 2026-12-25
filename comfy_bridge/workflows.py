@@ -28,19 +28,31 @@ TRELLIS_PRESETS = {
 }
 DEFAULT_QUALITY = "high"
 FACE_PRESETS = {name: values["faces"] for name, values in TRELLIS_PRESETS.items()}
+MV_ADAPTER_CONSTRAINTS = {
+    "reference_view": "front",
+    "views": 6,
+    "view_size": 1024,
+    "reference_scale": 1.0,
+    "seed": 1,
+    "steps": 50,
+    "cfg": 3,
+    "projection": "cpu",
+    "replaces": ["base_color"],
+    "preserves": ["metallic_roughness"],
+}
 ULTRATEX_INPUTS = {
     "texture_refs": {
         "type": "text",
         "choices": ["front", "all"],
         "default": "front",
-        "help": "UltraTex reference images. all reuses every supplied direction. "
+        "help": "Only with --texture ultratex. all reuses every supplied direction. "
         "With one input both modes use front.",
     },
     "texture_views": {
         "type": "int",
         "choices": [6, 10],
         "default": 6,
-        "help": "Internal projection cameras. Experimental 10 adds four color views "
+        "help": "Only with --texture ultratex. Experimental 10 adds four color views "
         "to the base six. Metallic and roughness use six. No extra uploads.",
     },
     "texture_tilt": {
@@ -49,14 +61,15 @@ ULTRATEX_INPUTS = {
         "max": 60,
         "special_values": ["auto"],
         "default": "auto",
-        "help": "Top and bottom camera tilt from vertical in whole degrees. "
+        "help": "Only with --texture ultratex. Top and bottom camera tilt from vertical in whole degrees. "
         "auto selects by mesh visibility and can keep 0. Use 0 to force vertical cameras.",
     },
 }
-# Legacy workers and native materials use the original vertical cameras.
+# Zero disables the UltraTex tilt search for other modes and legacy workers.
 INACTIVE_TILT = 0
 ULTRATEX_CONSTRAINTS = {
-    "requires_default_settings_when": {"texture": "native"},
+    "requires": {"texture": "ultratex"},
+    "inputs": list(ULTRATEX_INPUTS),
     "native_texture_tilt": INACTIVE_TILT,
     "reference_directions": {"front": ["front"], "all": "all_supplied_directions"},
     "projection_cameras": {
@@ -84,10 +97,13 @@ MESH_INPUTS = {
     },
     "texture": {
         "type": "text",
-        "choices": ["auto", "ultratex", "native"],
+        "choices": ["auto", "mv-adapter", "ultratex", "native"],
+        "aliases": {"mvadapter": "mv-adapter"},
         "default": "auto",
-        "help": "auto follows the worker default (normally UltraTex) and falls back to the engine material. "
-        "ultratex requires success. native skips UltraTex.",
+        "auto_default": "mv-adapter",
+        "auto_fallback": "native",
+        "help": "auto uses the worker default (normally MV-Adapter 1024) with native fallback. "
+        "mv-adapter (alias mvadapter) or ultratex requires success. native keeps the engine material.",
     },
     **ULTRATEX_INPUTS,
     "max_size_mb": {
@@ -104,12 +120,12 @@ FACE_RULE = (
     "Omitting --quality selects high. The final count may differ from the target."
 )
 TEXTURE_RULE = (
-    "By default UltraTex uses only the front image. Use --texture-refs all to reuse every input. "
+    "MV-Adapter uses the front reference to generate six 1024 px views. "
+    "CPU projection replaces base color and preserves metallic and roughness. "
+    "The final atlas follows the mesh settings. Check info.texture.applied and warnings in the receipt. "
+    "Only --texture ultratex enables --texture-refs, --texture-views and --texture-tilt. "
+    "UltraTex uses only the front image by default. Use --texture-refs all to reuse every input. "
     "Tilt defaults to auto. Use --texture-tilt 0 to skip the search. "
-    "With --texture native omit UltraTex settings. "
-    "Check info.texture.applied and info.texture.options in the receipt. "
-    "Under info.texture.inference inspect views (reference names), cameras, tilt (selected degrees) "
-    "and tilt_search (auto candidates). "
     "Review model licenses before release."
 )
 TRELLIS_DEFAULTS = {str(r): FACE_PRESETS[DEFAULT_QUALITY] for r in (512, 1024, 1536)}
@@ -137,6 +153,7 @@ TASKS = {
             **MESH_INPUTS,
         },
         "constraints": {
+            "mv-adapter": MV_ADAPTER_CONSTRAINTS,
             "ultratex": ULTRATEX_CONSTRAINTS,
             "quality_defaults": TRELLIS_PRESETS,
             "default_faces_by_resolution": TRELLIS_DEFAULTS,
@@ -222,6 +239,7 @@ TASKS = {
             "side_convention": "Subject's left and right. A character in --left faces screen left.",
             "match_across_views": ["subject", "pose", "scale", "framing"],
             "ultratex_reference_view": "front",
+            "mv-adapter": MV_ADAPTER_CONSTRAINTS,
             "ultratex": ULTRATEX_CONSTRAINTS,
             "by_engine": {
                 "pixal3d": {
@@ -474,6 +492,10 @@ def catalog():
     }
 
 
+def _texture(value):
+    return MESH_INPUTS["texture"]["aliases"].get(value, value)
+
+
 def _tilt(value):
     if value == "auto":
         return value
@@ -490,8 +512,10 @@ def add_inputs(parser, task):
         flag = "default" in spec or "required_flag" in spec
         if "default" in spec:
             kwargs["default"] = spec["default"]
-        if task in ("trellis", "multiview") and name in ("resolution", "atlas", "faces"):
-            # Keep omitted fields distinct from an explicit value equal to the high default.
+        if task in ("trellis", "multiview") and (
+            name in ("resolution", "atlas", "faces") or name in ULTRATEX_INPUTS
+        ):
+            # Distinguish omitted flags from explicit preset overrides and UltraTex controls.
             kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
             kwargs["default"] = None
@@ -504,6 +528,8 @@ def add_inputs(parser, task):
             kwargs["choices"] = spec["choices"]
         if spec["type"] == "bool":
             kwargs["action"] = argparse.BooleanOptionalAction
+        elif name == "texture":
+            kwargs["type"] = _texture
         elif name == "texture_tilt":
             # Explicit auto requires support. Omission can use a legacy worker.
             kwargs.update(type=_tilt, metavar="DEGREES|auto", default=None)
@@ -625,17 +651,27 @@ def check_shape_support(node):
 
 
 def prepare_texture(node, params):
-    """Omit missing legacy defaults while refusing unsupported overrides before upload."""
+    """Check modes before upload. Legacy auto could silently run UltraTex."""
     for key in ("texture", *ULTRATEX_INPUTS):
         spec = MESH_INPUTS[key]
         kind, options = _node_input(node, key)
+        if key == "texture" and params[key] in ("auto", "mv-adapter"):
+            choices = options.get("options") if kind == "COMBO" else kind
+            if not isinstance(choices, list) or "mv-adapter" not in choices:
+                raise BridgeError(
+                    "NODE_INCOMPATIBLE",
+                    "The worker does not advertise MV-Adapter. Update the worker or select "
+                    "--texture native to keep the mesh material.",
+                    field=key,
+                    exit_code=3,
+                )
         if key == "texture_tilt" and key not in params:
             lo = options.get("min", 0)
-            auto = params.get("texture") != "native" and type(lo) in (int, float) and lo <= -1
+            auto = params["texture"] == "ultratex" and type(lo) in (int, float) and lo <= -1
             params[key] = spec["default"] if auto else INACTIVE_TILT
         value = params[key]
         legacy_default = INACTIVE_TILT if key == "texture_tilt" else spec["default"]
-        if value == legacy_default and not any(
+        if key != "texture" and value == legacy_default and not any(
             isinstance(fields, dict) and key in fields for fields in node["input"].values()
         ):
             del params[key]
@@ -758,6 +794,8 @@ def validate(args):
         preset = constraints["quality_defaults"][args.quality]
     for key, spec in inputs.items():
         value = getattr(args, key)
+        if key in ULTRATEX_INPUTS and value is not None and args.texture != "ultratex":
+            invalid(f"--{key.replace('_', '-')} {value} requires --texture ultratex.", key)
         if args.cmd == "segment" and key == "view" and value is None:
             value = spec["default"]
         if key == "texture_tilt" and value is None:
@@ -786,13 +824,6 @@ def validate(args):
             and not spec["min"] <= value <= spec["max"]
         ):
             invalid(f"{key} must be from {spec['min']} to {spec['max']}.", key)
-        if key in ULTRATEX_INPUTS and args.texture == "native" and value != (
-            INACTIVE_TILT if key == "texture_tilt" else spec["default"]
-        ):
-            invalid(
-                f"--{key.replace('_', '-')} {value} requires --texture auto or --texture ultratex.",
-                key,
-            )
         if (
             "max_chars" in spec
             and (value or "default" not in spec)

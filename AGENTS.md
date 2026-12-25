@@ -54,8 +54,9 @@ per-direction margins in the receipt.
 - For 2–4 Pixal3D views, use transparent cutouts or a black background. The worker skips background removal and alignment. It rejects opaque rectangles with nonblack backgrounds. Padding alone leaves the original background in place.
 - For one Pixal3D image, opaque rectangles are fine. The worker centers a cutout using alpha or BiRefNet. Pixal3D always uses 1024. Match the horizontal camera `--fov` (1–170°, default 20°).
 
-All supplied views guide geometry. UltraTex uses the same padded framing
-for its references, with the front image alone by default.
+All supplied views guide geometry. MV-Adapter uses the front image as
+its sole texture reference. UltraTex uses the same padded framing for
+its references, with the front image alone by default.
 To require UltraTex and use the same two images for its material, run
 
 ```sh
@@ -99,11 +100,26 @@ when present. Avoid inferring a preset from a numeric target.
 
 ## Texture selection
 
-For `trellis` and `multiview` the default `--texture auto` follows the worker
-setting, normally UltraTex. If the texture pass fails,
-the worker can return the native material with a warning. Use
-`--texture ultratex` to require UltraTex and `--texture native` to skip it.
-With `native` omit all three flags below.
+For `trellis` and `multiview` omit `--texture` to use `auto`. The updated
+worker uses **MV-Adapter 1024** unless configured for `native`. If MV-Adapter
+fails, auto can return the native material with a warning. Auto never runs
+UltraTex. Check `info.texture.applied`, `info.texture.fallback_reason` and
+`info.warnings` before describing the result. Use `--texture mv-adapter`
+(alias `mvadapter`) to require success or `--texture native` to skip
+retexturing. On `NODE_INCOMPATIBLE` update the worker before retrying auto
+or MV-Adapter. Never retry with UltraTex without an explicit request.
+
+MV-Adapter generates six 1024 px views from the front reference using
+reference scale 1.0, seed 1, 50 steps and CFG 3. The CLI's `--seed` applies
+to geometry. CPU projection replaces the base color and keeps the native
+metallic and roughness data. The final atlas follows the mesh settings.
+For MV-Adapter check `info.texture.inference.per_view` and `cameras` for the
+generated views, then `info.mesh.texture_sizes` for the delivered maps.
+
+### Explicit UltraTex only
+
+Use `--texture ultratex` to require UltraTex. Omit all three flags below
+for every other mode, even if an example or catalog lists default values.
 
 | Setting | Default | When to change it |
 | --- | --- | --- |
@@ -120,9 +136,7 @@ To reproduce the previous vertical cameras, run
 comfy-bridge trellis front.png --texture ultratex --texture-tilt 0 --submit-only
 ```
 
-Check `info.texture.applied`, `info.texture.fallback_reason` and
-`info.warnings` in the receipt before describing a result. Read the requested
-settings in `info.texture.options`. For a successful UltraTex pass inspect
+Read the requested settings in `info.texture.options`. For a successful UltraTex pass inspect
 `info.texture.inference` for `views` (actual reference names), `cameras`,
 `tilt` (selected degrees) and `tilt_search` (automatic candidates when present).
 With `oblique-coverage-v3`, check `tilt_search.reason` and `selected`.

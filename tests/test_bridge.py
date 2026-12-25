@@ -196,7 +196,7 @@ class BridgeTests(unittest.TestCase):
                     self.assertEqual(graph["inputs"][key], key + ".png")
                 elif key == "texture_tilt":
                     self.assertEqual(item["default"], "auto")
-                    self.assertEqual(graph["inputs"][key], -1)
+                    self.assertEqual(graph["inputs"][key], 0)  # No UltraTex pass in auto mode.
                 elif "default" in item:
                     self.assertEqual(graph["inputs"][key], item["default"])
 
@@ -443,7 +443,15 @@ class BridgeTests(unittest.TestCase):
                 self.assertFalse(inputs[key]["required"])
             self.assertEqual(inputs["quality"]["default"], "high")
             self.assertEqual(inputs["texture"]["default"], "auto")
-            self.assertEqual(inputs["texture"]["choices"], ["auto", "ultratex", "native"])
+            self.assertEqual(inputs["texture"]["choices"], ["auto", "mv-adapter", "ultratex", "native"])
+            self.assertEqual(inputs["texture"]["aliases"], {"mvadapter": "mv-adapter"})
+            self.assertEqual(inputs["texture"]["auto_default"], "mv-adapter")
+            self.assertEqual(inputs["texture"]["auto_fallback"], "native")
+            mv = task["constraints"]["mv-adapter"]
+            self.assertEqual((mv["reference_view"], mv["views"], mv["view_size"]), ("front", 6, 1024))
+            self.assertEqual((mv["reference_scale"], mv["seed"], mv["steps"], mv["cfg"]), (1.0, 1, 50, 3))
+            self.assertEqual(mv["replaces"], ["base_color"])
+            self.assertEqual(mv["preserves"], ["metallic_roughness"])
             self.assertEqual(inputs["texture_refs"]["choices"], ["front", "all"])
             self.assertEqual(inputs["texture_views"]["choices"], [6, 10])
             tilt = inputs["texture_tilt"]
@@ -451,7 +459,8 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual((tilt["min"], tilt["max"], tilt["special_values"]), (0, 60, ["auto"]))
             constraints = task["constraints"]["ultratex"]
             self.assertEqual(constraints["projection_cameras"]["10"]["metallic_roughness"], 6)
-            self.assertEqual(constraints["requires_default_settings_when"], {"texture": "native"})
+            self.assertEqual(constraints["requires"], {"texture": "ultratex"})
+            self.assertEqual(constraints["inputs"], ["texture_refs", "texture_views", "texture_tilt"])
             self.assertEqual(inputs["faces"]["default"], 30000)
             self.assertEqual(inputs["resolution"]["default"], 1024)
             self.assertIsNone(inputs["max_size_mb"]["default"])
@@ -472,7 +481,8 @@ class BridgeTests(unittest.TestCase):
             for key, count in presets.items():
                 self.assertIn(f"{key}={count}", help_text)
             self.assertIn("1000 to 300000", help_text)
-            self.assertIn("--texture {auto,ultratex,native}", help_text)
+            self.assertIn("--texture {auto,mv-adapter,ultratex,native}", help_text)
+            self.assertIn("six 1024 px views", help_text)
             self.assertIn("--texture-refs {front,all}", help_text)
             self.assertIn("--texture-views {6,10}", help_text)
             self.assertIn("--texture-tilt DEGREES|auto", help_text)
@@ -514,7 +524,7 @@ class BridgeTests(unittest.TestCase):
         fields = {
             "faces": ["INT", {"min": 1000, "max": 300000}],
             "quality": [["preview", "low", "medium", "high", "max", "source"], {"default": "high"}],
-            "texture": [["auto", "ultratex", "native"], {"default": "auto"}],
+            "texture": [["auto", "mv-adapter", "ultratex", "native"], {"default": "auto"}],
             "max_size_mb": ["FLOAT", {"min": 0, "max": 1000000}],
         }
         self.server.node_info = {"input": {"optional": fields}}
@@ -656,7 +666,8 @@ class BridgeTests(unittest.TestCase):
                 self.assertTrue(all(m == "GET" for m, _, _ in self.server.calls))
         for schema in (["STRING"], [["default", "low"]], ["COMBO", {"options": ["low"]}]):
             self.server.node_info = {
-                "input": {"optional": {"faces": ["INT"]}, "required": {"quality": schema}}
+                "input": {"optional": {"faces": ["INT"], "texture": [["auto", "mv-adapter"]]},
+                          "required": {"quality": schema}}
             }
             self.call(*cmd)
             self.assertEqual(self.server.prompt["1"]["inputs"]["quality"], "low")
@@ -664,31 +675,51 @@ class BridgeTests(unittest.TestCase):
     def test_texture_modes_are_independent_of_mesh_and_size_settings(self):
         self.enable_presets()
         for cmd in self.mesh_commands():
-            for mode in ("auto", "ultratex", "native"):
+            for mode in ("auto", "mv-adapter", "mvadapter", "ultratex", "native"):
                 with self.subTest(cmd=cmd, mode=mode):
                     result = self.mesh_prompt(
                         cmd, "--texture", mode, "--quality", "max", "--faces", "7900",
                         "--max-size-mb", "2.25", "--seed", "17",
                     )
-                    self.assertEqual(result["texture"], mode)
+                    self.assertEqual(result["texture"], "mv-adapter" if mode == "mvadapter" else mode)
                     self.assertEqual((result["quality"], result["faces"]), ("max", 7900))
                     self.assertEqual((result["resolution"], result["seed"]), (1024, 17))
                     self.assertEqual(result.get("atlas"), 2048 if cmd[0] == "trellis" else None)
                     self.assertEqual(result["max_size_mb"], 2.25)
 
-    def test_texture_schema_before_upload_and_legacy_auto(self):
+    def test_mv_adapter_and_auto_never_delegate_to_legacy_workers(self):
+        self.enable_presets()
+        fields = self.server.node_info["input"]["optional"]
+        for cmd in self.mesh_commands():
+            for field in (None, ["STRING"], [["auto", "ultratex", "native"]],
+                          ["COMBO", {"options": ["auto", "ultratex"]}]):
+                if field is None:
+                    fields.pop("texture", None)
+                else:
+                    fields["texture"] = field
+                for flags in ((), ("--texture", "auto"), ("--texture", "mv-adapter"), ("--texture", "mvadapter")):
+                    with self.subTest(cmd=cmd, field=field, flags=flags):
+                        result = self.call(*cmd, *flags, "--submit-only", expected=3)
+                        self.assertEqual(result["error"]["code"], "NODE_INCOMPATIBLE")
+                        self.assertEqual(result["error"]["field"], "texture")
+                        self.assertIn("MV-Adapter", result["error"]["message"])
+                        self.assertEqual(result["data"], {"submitted": False})
+        self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+        fields["texture"] = ["COMBO", {"options": ["auto", "mv-adapter"]}]
+        self.assertEqual(self.mesh_prompt(cmd)["texture"], "auto")
+        self.assertEqual(self.mesh_prompt(cmd, "--texture", "mvadapter")["texture"], "mv-adapter")
+
+    def test_texture_schema_before_upload(self):
         self.enable_presets()
         schema = self.server.node_info["input"]
         del schema["optional"]["texture"]
-        for cmd in self.mesh_commands():
-            self.assertNotIn("texture", self.mesh_prompt(cmd))
-            self.assertNotIn("texture", self.mesh_prompt(cmd, "--texture", "auto"))
         cmd = self.mesh_commands()[0]
         for mode, field in (
             ("ultratex", None),
             ("native", None),
             ("auto", []),
             ("auto", [["native"]]),
+            ("auto", [["mv-adapter"]]),
             ("ultratex", ["INT"]),
             ("native", ["COMBO", {"options": ["auto"]}]),
         ):
@@ -722,19 +753,20 @@ class BridgeTests(unittest.TestCase):
 
     def test_ultratex_projection_defaults_and_overrides(self):
         self.enable_ultratex()
-        defaults = {"texture_refs": "front", "texture_views": 6, "texture_tilt": -1}
+        defaults = {"texture_refs": "front", "texture_views": 6, "texture_tilt": 0}
         for cmd in self.mesh_commands():
             prompt = self.mesh_prompt(cmd)
             self.assertEqual({k: prompt[k] for k in defaults}, defaults)
+            self.assertEqual(self.mesh_prompt(cmd, "--texture", "mv-adapter")["texture_tilt"], 0)
             self.assertEqual(self.mesh_prompt(cmd, "--texture", "ultratex")["texture_tilt"], -1)
             self.assertEqual(self.mesh_prompt(cmd, "--texture", "native")["texture_tilt"], 0)
             for tilt, expected in (("auto", -1), ("0", 0), ("30", 30), ("60", 60)):
                 with self.subTest(cmd=cmd, tilt=tilt):
                     result = self.mesh_prompt(
-                        cmd, "--texture-tilt", tilt, "--texture-refs", "all",
+                        cmd, "--texture", "ultratex", "--texture-tilt", tilt, "--texture-refs", "all",
                         "--texture-views", "10", "--quality", "max", "--seed", "7",
                     )
-                    self.assertEqual(result["texture"], "auto")
+                    self.assertEqual(result["texture"], "ultratex")
                     self.assertEqual(result["texture_refs"], "all")
                     self.assertIs(type(result["texture_views"]), int)
                     self.assertIs(type(result["texture_tilt"]), int)
@@ -777,10 +809,22 @@ class BridgeTests(unittest.TestCase):
                         self.assertIn("--texture ultratex", result["error"]["message"])
         self.assertFalse(self.server.calls)
 
+    def test_ultratex_options_require_explicit_ultratex(self):
+        for cmd in self.mesh_commands():
+            for mode in ("", "--texture auto", "--texture mv-adapter", "--texture mvadapter", "--texture native"):
+                for flags in ("--texture-tilt auto", "--texture-tilt 0", "--texture-refs front",
+                              "--texture-views 6", "--texture-refs all", "--texture-views 10"):
+                    with self.subTest(cmd=cmd, mode=mode, flags=flags):
+                        result = self.call(*cmd, *flags.split(), *mode.split(), expected=2)
+                        self.assertEqual(result["data"], {"submitted": False})
+                        self.assertEqual(result["error"]["code"], "INVALID_INPUT")
+                        self.assertIn("--texture ultratex", result["error"]["message"])
+        self.assertFalse(self.server.calls)
+
     def test_omitted_tilt_negotiates_legacy_support(self):
         self.enable_presets()
         fields = self.server.node_info["input"]["optional"]
-        cmd = self.mesh_commands()[0]
+        cmd = [*self.mesh_commands()[0], "--texture", "ultratex"]
         for args in ((), ("--texture-tilt", "0")):
             self.assertNotIn("texture_tilt", self.mesh_prompt(cmd, *args))
         for low, expected in ((0, 0), (-1, -1)):
@@ -791,11 +835,9 @@ class BridgeTests(unittest.TestCase):
     def test_ultratex_legacy_and_partial_support_before_upload(self):
         cmd = self.mesh_commands()[1]
         self.enable_presets()
-        result = self.mesh_prompt(
-            cmd, "--texture", "native", "--texture-views", "6",
-            "--texture-refs", "front", "--texture-tilt", "0",
-        )
+        result = self.mesh_prompt(cmd, "--texture", "native")
         self.assertTrue({"texture_refs", "texture_views", "texture_tilt"}.isdisjoint(result))
+        cmd = [*cmd, "--texture", "ultratex"]
         for key, value, schema in (
             ("texture_refs", "all", None),
             ("texture_refs", "all", [["front"]]),
@@ -1020,7 +1062,7 @@ class BridgeTests(unittest.TestCase):
                 with self.subTest(cmd=cmd):
                     self.server.uploads.clear()
                     p = self.mesh_prompt(cmd)
-                    self.assertEqual((p["engine"], p["resolution"], p["texture_tilt"]), (engine, res, -1))
+                    self.assertEqual((p["engine"], p["resolution"], p["texture_tilt"]), (engine, res, 0))
                     self.assertEqual(self.server.uploads, {p[v]: v.encode() for v in views})
                     for unused in {"left","right","back"} - views:
                         self.assertEqual(p[unused], "")

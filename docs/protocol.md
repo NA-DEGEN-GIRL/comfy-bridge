@@ -24,9 +24,10 @@ For a front-only TRELLIS.2 prompt use `Comfy3D_trellis`. Pixal3D accepts
 `front` alone. Only Pixal3D uses `fov` (horizontal field of view in degrees,
 1–170). See the [image requirements and examples](../README.md#prepare-multiple-views).
 
-All supplied views guide geometry. UltraTex uses `front` by default.
-Set `texture_refs` to `"all"` to include the other supplied views.
-The `texture_views` field controls internal projections independently.
+All supplied views guide geometry. MV-Adapter uses `front` for color guidance.
+With `texture="ultratex"`, `texture_refs` defaults to `"front"`. Set it to
+`"all"` to include the other supplied views as references. The `texture_views`
+field controls UltraTex's internal projections independently.
 
 ### View padding
 
@@ -117,26 +118,53 @@ the full worker receipt, including these fields.
 
 ## Texture selection
 
-Starting with CLI 1.5.0, both mesh prompts include `texture` with a default
-of `"auto"`. The [mesh settings above](#triangle-targets) apply independently
-of this field. Both `Comfy3D_trellis` and `Comfy3D_multiview` should expose
-`texture` as a string or choice list accepting `auto`, `ultratex` and `native`.
-The CLI checks the selected mode before uploading. If a legacy node has no
-`texture` input, auto omits the field and leaves the material to the worker.
-Other unsupported selections return `NODE_INCOMPATIBLE` and
-`data.submitted: false`. The client never retries the prompt.
+Both `Comfy3D_trellis` and `Comfy3D_multiview` expose `texture` with the
+choices `auto` (default), `mv-adapter`, `ultratex` and `native`. The CLI
+accepts `mvadapter` as an alias and sends `mv-adapter`. The [mesh settings
+above](#triangle-targets) and final GLB size limit apply in all modes.
 
-In auto mode the worker reads `<worker-root>/.private/texture-default`. This
-optional text file contains `native` or `ultratex`. An absent file selects
-UltraTex. If the pass fails in auto mode, the worker can retain the native
-material with a warning. Explicit modes override the file.
-The `ultratex` mode requires the pass to succeed.
-The `native` mode bypasses it. The mesh engine, preset and final GLB size
-limit apply in all three modes.
+In `auto` mode the worker reads `<worker-root>/.private/texture-default`.
+The optional file accepts `mv-adapter` (also the default if missing) or
+`native`. Remove any legacy `ultratex` setting when upgrading. If the
+MV-Adapter pass fails, auto can retain the native material with a warning.
+Explicit `mv-adapter` and `ultratex` require success. Explicit `native`
+skips retexturing. Only explicit `ultratex` runs UltraTex.
 
-Both mesh tasks expose three optional prompt fields alongside `texture`.
-With `--texture native`, omit all three controls. The worker skips UltraTex
-including the tilt search. Incompatible controls fail locally with `INVALID_INPUT`.
+CLI 1.11.0 checks the advertised `texture` input before uploading. For
+`auto` and `mv-adapter` a list or `COMBO` options array must explicitly
+include both the requested mode and `mv-adapter`. An untyped legacy `STRING`
+cannot establish which method auto will run. The CLI still accepts `STRING`
+for explicit `native` or `ultratex`. Unsupported modes fail before upload
+with `NODE_INCOMPATIBLE` and `data.submitted: false`. The client never
+retries a prompt automatically.
+
+Use `info.texture.requested` and `info.texture.applied` in the receipt to
+distinguish the request from the delivered material. Applied values include
+`mv-adapter`, `ultratex` and `native`. Check `info.texture.fallback_reason`
+and `info.warnings` when present. The worker can also record `seconds`,
+`atlas` and `final_atlas` in `info.texture`. Successful texture passes
+mark `asset.extras.comfy_bridge.texture` in the GLB with `"MV-Adapter"` or
+`"UltraTex"`. Keep the receipt as later exports can discard this metadata.
+Missing fields on a legacy receipt leave the texture method unconfirmed.
+
+### MV-Adapter
+
+MV-Adapter uses the front reference and mesh geometry to synthesize
+six 1024 × 1024 views. The CPU projection step writes the base color to
+the original UVs and retains the source metallic and roughness data.
+For a completed pass `info.texture.inference` records `views=["front"]`,
+`cameras=6`, `per_view=1024`, `reference_conditioning_scale=1.0`, `seed=1`,
+`steps=50`, `cfg=3`, `metallic_roughness="native"` and the bake size in
+`atlas`. The texture seed is independent of the CLI's mesh seed. The
+rendered view size stays at 1024 when the atlas changes. See
+`info.mesh.texture_sizes` for the delivered maps after size enforcement.
+
+### UltraTex
+
+The CLI accepts the following three flags only with `--texture ultratex`.
+Incompatible controls fail locally with `INVALID_INPUT`. When other modes
+are selected, the CLI sends `front`, `6` and `0` as inactive values if
+advertised by the node.
 
 | Field | Node input | Default | Meaning |
 | --- | --- | --- | --- |
@@ -152,15 +180,6 @@ and leaves the worker's previous behavior in place (usually 0°). Explicit
 declared minimum of −1 or lower. A malformed schema or unsupported override
 stops the request before upload with `NODE_INCOMPATIBLE` and
 `data.submitted: false`.
-
-For a completed job, `info.options.texture` and `info.texture.requested`
-record the requested mode. `info.texture.applied` identifies the delivered
-material as `ultratex` or `native`. Check `info.texture.fallback_reason` and
-`info.warnings` when present. The worker can also record `seconds`, `atlas`
-and `final_atlas` in `info.texture`. Successful UltraTex exports carry
-`"UltraTex"` at `asset.extras.comfy_bridge.texture` in the GLB. Preserve
-the receipt for provenance, as later exports can discard metadata.
-Missing fields on a legacy receipt leave the texture method unconfirmed.
 
 On newer workers `info.texture.options` contains `texture_refs`, `texture_views`
 and `texture_tilt`. Check `info.texture.inference.views` for the names of the

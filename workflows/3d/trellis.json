@@ -7,7 +7,7 @@
       "texture": "auto",
       "texture_refs": "front",
       "texture_views": 6,
-      "texture_tilt": -1,
+      "texture_tilt": 0,
       "faces": 30000,
       "resolution": 1024,
       "atlas": 1024,

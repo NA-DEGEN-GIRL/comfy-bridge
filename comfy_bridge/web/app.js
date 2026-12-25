@@ -69,6 +69,7 @@ function engine(j) {
 }
 const num = (n) => Number(n).toLocaleString("ko-KR");
 const material = (mode) =>
+  mode === "mv-adapter" || mode === "mvadapter" ? "MV-Adapter" :
   mode === "ultratex" ? "UltraTex" : mode === "native" ? "기본 재질" : null;
 const dur = (j) =>
   j.info.frames && j.info.fps
