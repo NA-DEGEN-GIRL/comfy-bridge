@@ -106,8 +106,9 @@ fails, auto can return the native material with a warning. Auto never runs
 UltraTex. Check `info.texture.applied`, `info.texture.fallback_reason` and
 `info.warnings` before describing the result. Use `--texture mv-adapter`
 (alias `mvadapter`) to require success or `--texture native` to skip
-retexturing. For `auto` and `mv-adapter`, CLI 1.12.0 checks for both
-MV-Adapter support and a `BOOLEAN` input named `texture_seam_correction`
+retexturing. For `auto` and `mv-adapter`, CLI 1.13.0 checks for
+MV-Adapter support, the requested `texture_blend` choice and a
+`BOOLEAN` input named `texture_seam_correction`
 before uploading, even when correction is disabled. On `NODE_INCOMPATIBLE`
 update the worker before retrying. Never retry with UltraTex without an
 explicit request.
@@ -117,15 +118,20 @@ reference scale 1.0, seed 1, 50 steps and CFG 3. The CLI's `--seed` applies
 to geometry. CPU projection replaces the base color and keeps the native
 metallic and roughness data. The final atlas follows the mesh settings.
 
-Leave seam correction on by default. It adjusts surface colors on the CPU
+Omit `--texture-blend` to use `front`. It gives the generated front view
+more weight where the cameras overlap. Inspect the top and underside
+for lost details. Use `--texture-blend legacy` to reproduce the previous
+projection. Both blends use six views and keep seam correction on by default.
+
+Seam correction adjusts surface colors on the CPU
 where views meet. It preserves geometry, UVs, metallic and roughness but
-can soften fine contrast or shift colors locally. To preserve the original
-projection, pass `--no-texture-seam-correction`. The positive flag is
-`--texture-seam-correction`. Use either flag only with `auto` or
-`mv-adapter`. Omit both with `native` and `ultratex`.
+can soften fine contrast or shift colors locally. To skip that step on
+either blend, pass `--no-texture-seam-correction`. The positive flag is
+`--texture-seam-correction`. Use blend and seam flags only with `auto` or
+`mv-adapter`. Omit them with `native` and `ultratex`.
 
 When `info.texture.applied` is `mv-adapter`, read `info.texture.inference`
-for `per_view`, `cameras`, `seam_correction`, `seam_method`
+for `per_view`, `cameras`, `blend`, `projection`, `seam_correction`, `seam_method`
 (`surface-gradient-v1` or `null`) and `seam_s` (seconds spent on correction).
 Check `info.mesh.texture_sizes` for the delivered maps. Keep the receipt
 even if the GLB also records the correction in `asset.extras.comfy_bridge`.

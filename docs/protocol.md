@@ -130,10 +130,11 @@ MV-Adapter pass fails, auto can retain the native material with a warning.
 Explicit `mv-adapter` and `ultratex` require success. Explicit `native`
 skips retexturing. Only explicit `ultratex` runs UltraTex.
 
-CLI 1.12.0 checks the advertised inputs before uploading. For
+CLI 1.13.0 checks the advertised inputs before uploading. For
 `auto` and `mv-adapter` a list or `COMBO` options array must explicitly
 include both the requested mode and `mv-adapter`. These modes also require
-a `BOOLEAN` input named `texture_seam_correction`, even for an explicit
+the selected `texture_blend` in a list or `COMBO` options array and a
+`BOOLEAN` input named `texture_seam_correction`, even for an explicit
 opt-out. An untyped legacy `STRING` cannot establish which method auto will
 run. The CLI still accepts `STRING` for explicit `native` or `ultratex`.
 An incompatible worker fails preflight with `NODE_INCOMPATIBLE` and
@@ -160,6 +161,16 @@ For a completed pass `info.texture.inference` records `views=["front"]`,
 rendered view size stays at 1024 when the atlas changes. See
 `info.mesh.texture_sizes` for the delivered maps after size enforcement.
 
+For `auto` and `mv-adapter` the CLI sends `texture_blend` as a string.
+Omission or `--texture-blend front` selects `front`. It gives more weight
+to the front camera, reduces contributions near depth edges and discounts
+top and bottom views when they conflict with confident horizontal views.
+Use `--texture-blend legacy` to select the previous projection.
+Both blends use six generated views and support independent seam correction.
+For `native` or `ultratex` the CLI omits `texture_blend` and rejects
+an explicit blend before connecting. The worker ignores the blend widget
+for those materials.
+
 For `auto` and `mv-adapter` the CLI sends `texture_seam_correction` as a
 JSON boolean. Omission or `--texture-seam-correction` sends `true`.
 `--no-texture-seam-correction` sends `false`. With explicit `native` or
@@ -175,13 +186,15 @@ shift. To confirm the result, check `info.texture.applied` first. For
 
 | Field | Meaning |
 | --- | --- |
+| `blend` | `"front"` (default) or `"legacy"`. |
+| `projection` | `"cpu-front-v1"` for front priority or `"cpu-depth-angle"` for legacy. |
 | `seam_correction` | Boolean indicating whether the correction ran. |
 | `seam_method` | `"surface-gradient-v1"` when enabled, `null` when disabled. |
 | `seam_s` | Time spent on seam correction in seconds. |
 
-The GLB also records `asset.extras.comfy_bridge.seam_correction` and
-`asset.extras.comfy_bridge.seam_method`. Missing fields in older outputs
-leave the correction status unknown.
+The GLB also records `blend`, `projection`, `seam_correction` and
+`seam_method` under `asset.extras.comfy_bridge`. Missing fields in older
+outputs leave the respective settings unconfirmed.
 
 ### UltraTex
 

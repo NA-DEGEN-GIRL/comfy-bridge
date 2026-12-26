@@ -38,6 +38,7 @@ MV_ADAPTER_CONSTRAINTS = {
     "steps": 50,
     "cfg": 3,
     "projection": "cpu",
+    "blend_default": "front",
     "seam_correction_default": True,
     "replaces": ["base_color"],
     "preserves": ["metallic_roughness"],
@@ -107,6 +108,14 @@ MESH_INPUTS = {
         "help": "auto uses the worker default (normally MV-Adapter 1024) with native fallback. "
         "mv-adapter (alias mvadapter) or ultratex requires success. native keeps the engine material.",
     },
+    "texture_blend": {
+        "type": "text",
+        "choices": ["front", "legacy"],
+        "default": MV_ADAPTER_CONSTRAINTS["blend_default"],
+        "requires": {"texture": list(MV_TEXTURE_MODES)},
+        "help": "Only for auto or mv-adapter. front (default) prioritizes the front view. "
+        "legacy restores the previous projection. Seam correction is independent.",
+    },
     "texture_seam_correction": {
         "type": "bool",
         "default": MV_ADAPTER_CONSTRAINTS["seam_correction_default"],
@@ -131,8 +140,9 @@ FACE_RULE = (
 TEXTURE_RULE = (
     "MV-Adapter uses the front reference to generate six 1024 px views. "
     "CPU projection replaces base color and preserves metallic and roughness. "
-    "MV-Adapter corrects color seams by default. Use --no-texture-seam-correction "
-    "to keep the original projection. Both seam flags require auto or mv-adapter. "
+    "MV-Adapter favors the front view and corrects color seams by default. "
+    "Use --texture-blend legacy for the previous projection. Use --no-texture-seam-correction "
+    "to skip correction on either blend. These controls require auto or mv-adapter. "
     "The final atlas follows the mesh settings. Check info.texture.applied and warnings in the receipt. "
     "Only --texture ultratex enables --texture-refs, --texture-views and --texture-tilt. "
     "UltraTex uses only the front image by default. Use --texture-refs all to reuse every input. "
@@ -524,7 +534,8 @@ def add_inputs(parser, task):
         if "default" in spec:
             kwargs["default"] = spec["default"]
         if task in ("trellis", "multiview") and (
-            name in ("resolution", "atlas", "faces", "texture_seam_correction") or name in ULTRATEX_INPUTS
+            name in ("resolution", "atlas", "faces", "texture_blend", "texture_seam_correction")
+            or name in ULTRATEX_INPUTS
         ):
             # Distinguish omitted flags from explicit overrides and mode-specific controls.
             kwargs["default"] = None
@@ -684,6 +695,16 @@ def prepare_texture(node, params):
                     field="texture_seam_correction",
                     exit_code=3,
                 )
+            blend, details = _node_input(node, "texture_blend")
+            supported = details.get("options") if blend == "COMBO" else blend
+            if not isinstance(supported, list) or params["texture_blend"] not in supported:
+                raise BridgeError(
+                    "NODE_INCOMPATIBLE",
+                    "The worker does not advertise the requested MV-Adapter blend. "
+                    "Update the worker before using auto or mv-adapter.",
+                    field="texture_blend",
+                    exit_code=3,
+                )
         if key == "texture_tilt" and key not in params:
             lo = options.get("min", 0)
             auto = params["texture"] == "ultratex" and type(lo) in (int, float) and lo <= -1
@@ -815,6 +836,10 @@ def validate(args):
         value = getattr(args, key)
         if key in ULTRATEX_INPUTS and value is not None and args.texture != "ultratex":
             invalid(f"--{key.replace('_', '-')} {value} requires --texture ultratex.", key)
+        if key == "texture_blend" and args.texture not in MV_TEXTURE_MODES:
+            if value is not None:
+                invalid("--texture-blend requires --texture auto or --texture mv-adapter.", key)
+            continue
         if key == "texture_seam_correction" and args.texture not in MV_TEXTURE_MODES:
             if value is not None:
                 flag = "--texture-seam-correction" if value else "--no-texture-seam-correction"

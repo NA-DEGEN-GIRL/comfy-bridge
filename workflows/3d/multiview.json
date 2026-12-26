@@ -9,6 +9,7 @@
       "engine": "trellis",
       "quality": "high",
       "texture": "auto",
+      "texture_blend": "front",
       "texture_seam_correction": true,
       "texture_refs": "front",
       "texture_views": 6,
