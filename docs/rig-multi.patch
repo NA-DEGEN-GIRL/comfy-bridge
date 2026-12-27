@@ -1,0 +1,259 @@
+SkinTokens multi-object rigging fix for Comfy3D workers
+
+Applies to Comfy3D backend.py from workflow comfy3d-20261226.1 and
+vendor/SkinTokens at 273b691d35989d71cd17ff2895fdc735097b92d1.
+The regression test expects the Comfy3D Blender helper in modules/rig/,
+the authenticated SkinTokens RPC, mesh_metrics.py and the .rig environment.
+
+From the root of a staged worker copy, with PATCH set to this file's
+absolute path, check compatibility before applying.
+
+    git apply --check "$PATCH"
+    git apply "$PATCH"
+    .rig/bin/python -B check_rig_multi.py
+
+Use your usual worker deployment process after testing. The client does
+not install or apply this patch. The test uses synthetic GLBs and needs no GPU.
+
+Upstream SkinTokens parser notice
+
+MIT License
+
+Copyright (c) 2025 VAST-AI-Research
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+diff --git a/backend.py b/backend.py
+--- a/backend.py
++++ b/backend.py
+@@ -62,3 +62,3 @@
+
+-def validate_mesh(p, local=True):
++def mesh_document(p):
+     with p.open("rb") as f:
+@@ -72,2 +72,7 @@
+         raise ValueError("GLB contains no meshes")
++    return d
++
++
++def validate_mesh(p, local=True):
++    d = mesh_document(p)
+     if local:
+@@ -86,2 +91,15 @@
+     return {"meshes": len(d["meshes"]), "skins": len(d.get("skins", [])), "nodes": len(d.get("nodes", []))}
++
++
++def rig_object_counts(source, output, weights):
++    # Count instances, not mesh definitions or per-material primitives.
++    def counts(path):
++        nodes = [n for n in mesh_document(path)["nodes"] if "mesh" in n]
++        return len(nodes), sum("skin" in n for n in nodes)
++
++    inputs, bound = counts(source)
++    outputs, skinned = counts(output)
++    if not inputs or outputs != inputs or skinned != (bound if weights else inputs):
++        raise ValueError(f"Rig object mismatch: {inputs} input, {outputs} output, {skinned} skinned")
++    return {"input": inputs, "output": outputs, "skinned": skinned}
+
+@@ -316,3 +334,4 @@
+                  "ComfyUI/comfy_extras/nodes_ultratex.py",
+-                 "rig_v2.py", "weight_transfer.py", "parts_v2.py", "native.py",
++                 "rig_v2.py", "weight_transfer.py", "vendor/SkinTokens/src/rig_package/parser/bpy.py",
++                 "parts_v2.py", "native.py",
+                  "gear_shape.py", "shape_glb.py", "shape_parts.py",
+@@ -323,3 +342,3 @@
+         h.update((name + "=" + (sha(path) if path.is_file() else "absent") + "\n").encode())
+-    return "comfy3d-20261226.1+" + h.hexdigest()[:16]
++    return "comfy3d-20261227.1+" + h.hexdigest()[:16]
+
+@@ -608,2 +627,3 @@
+             raise ValueError("The result has no skin")
++        info["rig_objects"] = rig_object_counts(f, job / "rigged.glb", weights)
+         return [job / "rigged.glb"], info
+diff --git a/vendor/SkinTokens/src/rig_package/parser/bpy.py b/vendor/SkinTokens/src/rig_package/parser/bpy.py
+--- a/vendor/SkinTokens/src/rig_package/parser/bpy.py
++++ b/vendor/SkinTokens/src/rig_package/parser/bpy.py
+@@ -26,2 +26,12 @@
+         if armature is None:
++            # Static glTF parents are not bones. Keep their transforms when
++            # reparenting these meshes to a single newly created armature.
++            bpy.context.view_layer.update()
++            nested = [(ob, ob.matrix_world.copy()) for ob in bpy.data.objects
++                      if ob.type == 'MESH' and ob.parent is not None]
++            for ob, world in nested:
++                ob.parent = None
++                ob.matrix_world = world
++            if nested:
++                bpy.context.view_layer.update()
+             bones = None
+@@ -644,2 +654,11 @@
+             ob = objects[mesh_names[i]]
++            if skin.shape != (len(ob.data.vertices), len(joint_names)):
++                raise ValueError("Skin dimensions do not match mesh vertices and joints")
++            # A GLB may instance the same mesh at different poses. Weights
++            # are stored on mesh data and must be independent per object.
++            if ob.data.users > 1:
++                ob.data = ob.data.copy()
++            # Remove old groups directly. Passing out-of-range vertex indices
++            # to VertexGroup.remove can crash bpy on small accessories.
++            ob.vertex_groups.clear()
+             armature_b = bpy.data.objects[armature_name]
+@@ -647,3 +666,5 @@
+             armature_b.select_set(True)
++            bpy.context.view_layer.objects.active = armature_b
+             bpy.ops.object.parent_set(type='ARMATURE_NAME')
++            ob.select_set(False)
+             # sparsify
+@@ -656,5 +677,2 @@
+                 vertex_group_reweight = vertex_group_reweight / vertex_group_reweight[..., :group_per_vertex].sum(axis=1)[...,None]
+-            # clean vertex groups first in case skin exists
+-            for name in joint_names:
+-                ob.vertex_groups[name].remove(range(990))
+             for v, w in enumerate(skin):
+@@ -824,2 +842,2 @@
+     BpyParser.export(target_asset, export_path, use_origin=True, **kwargs)
+-    clean_bpy()
+\ No newline at end of file
++    clean_bpy()
+diff --git a/check_rig_multi.py b/check_rig_multi.py
+new file mode 100644
+--- /dev/null
++++ b/check_rig_multi.py
+@@ -0,0 +1,121 @@
++"""CPU-only regression test of the actual SkinTokens Blender RPC. Run with .rig/bin/python."""
++import json
++import os
++from pathlib import Path
++import secrets
++import socket
++import struct
++import subprocess
++import sys
++import tempfile
++import time
++
++os.environ["CUDA_VISIBLE_DEVICES"] = ""
++os.environ["COMFY3D_RIG_SESSION"] = secrets.token_urlsafe(40)
++with socket.socket() as sock:
++    sock.bind(("127.0.0.1", 0))
++    os.environ["ASSET_AUTO_BPY_PORT"] = str(sock.getsockname()[1])
++
++import numpy as np
++import requests
++from backend import ROOT, rig_object_counts
++from mesh_metrics import load, measure
++source = ROOT / "vendor/SkinTokens"
++sys.path.insert(0, str(source))
++from src.server.spec import BPY_SERVER, bytes_to_object, object_to_bytes
++
++
++def fixture(path, copies):
++    # Shared mesh data, a transformed parent and tiny parts (four vertices each).
++    xyz = np.array([[0,0,0], [1,0,0], [0,1,0], [0,0,1]], dtype="<f4")
++    blob = xyz.tobytes()+bytes([0,2,1, 0,1,3, 0,3,2, 1,2,3])
++    doc = dict(asset={"version": "2.0"}, scene=0, scenes=[dict(nodes=[0])],
++               nodes=[dict(name="parent", translation=[4,0,0], children=list(range(1,copies+1)))] +
++                     [dict(name=f"part{i}", mesh=0, translation=[2*i,0,0]) for i in range(copies)],
++               meshes=[dict(primitives=[dict(attributes={"POSITION":0}, indices=1, material=0)])],
++               materials=[dict(name="red",pbrMetallicRoughness=dict(baseColorFactor=[1,0,0,1]))],
++               accessors=[dict(bufferView=0,componentType=5126,count=4,type="VEC3",min=[0]*3,max=[1]*3),
++                          dict(bufferView=1,componentType=5121,count=12,type="SCALAR")],
++               bufferViews=[dict(buffer=0,byteLength=48),dict(buffer=0,byteOffset=48,byteLength=12)],
++               buffers=[dict(byteLength=len(blob))])
++    raw=json.dumps(doc).encode()
++    raw+=b" "*(-len(raw)%4)
++    path.write_bytes(struct.pack("<4sIII4s",b"glTF",2,28+len(raw)+len(blob),len(raw),b"JSON")+
++                     raw+struct.pack("<I4s",len(blob),b"BIN\0")+blob)
++
++
++def check_case(tmp, copies, client):
++    path, out = tmp/f"test{copies}.glb", tmp/f"output{copies}.glb"
++    fixture(path, copies)
++    def rpc(endpoint, data):
++        response = client.request("GET" if endpoint=="load" else "POST", BPY_SERVER+"/"+endpoint,
++                                  data=object_to_bytes(data), timeout=25)
++        response.raise_for_status()
++        value = bytes_to_object(response.content)
++        if isinstance(value,dict) and "error" in value:
++            raise RuntimeError(value["error"])
++        return value
++    asset = rpc("load", str(path))
++    assert len(asset.vertices)==4*copies and np.isclose(asset.vertices[:,0].min(),4)
++    asset.parents = np.array([-1,0],dtype=np.int32)
++    asset.matrix_local = np.repeat(np.eye(4)[None],2,axis=0)
++    asset.matrix_local[:,0,3] = [4.,6.]
++    asset.joint_names = ["joint0","joint1"]
++    asset.skin = np.eye(2,dtype=np.float32)[(asset.vertices[:,0]>=6).astype(int)]
++    assert rpc("transfer",dict(source_asset=asset,target_path=str(path),export_path=str(out),
++                               group_per_vertex=4))=="ok"
++    d,arr=load(out)
++    metrics=measure(out)[1]
++    assert rig_object_counts(path,out,False)==dict(input=copies,output=copies,skinned=copies)
++    assert metrics["triangles"]==4*copies and metrics["unweighted"]==metrics["weights_outside_tolerance"]==0
++    assert len(d["skins"])==1 and len(d["materials"])==1
++    mesh_nodes={n["name"]:n for n in d["nodes"] if "mesh" in n}
++    for i in range(copies):
++        node=mesh_nodes[f"part{i}"]
++        a=d["meshes"][node["mesh"]]["primitives"][0]["attributes"]
++        assert np.isclose(arr(a["POSITION"])[:,0].min(),4+2*i)
++        j=arr(a["JOINTS_0"])
++        w=arr(a["WEIGHTS_0"])
++        assert np.all(j[w>.99]==i) and np.allclose(w.max(1),1)
++    print("PASS",copies,"object(s), parent transform, independent weights, 4 vertices per part")
++
++
++def main():
++    if not __debug__:
++        raise RuntimeError("Run with assertions enabled")
++    with tempfile.TemporaryDirectory() as tmp, requests.Session() as client:
++        client.trust_env=False
++        client.headers["X-Rig-Session"]=os.environ["COMFY3D_RIG_SESSION"]
++        child=subprocess.Popen([sys.executable,"-u",str(ROOT/"modules/rig/helper.py"),
++                                "--source-root",str(source),"--parent-pid",str(os.getpid())])
++        try:
++            deadline=time.monotonic()+40
++            while child.poll() is None and time.monotonic()<deadline:
++                try:
++                    if client.get(BPY_SERVER+"/ping",timeout=1).text=="pong":
++                        break
++                except requests.ConnectionError:
++                    pass
++                time.sleep(.25)
++            else:
++                raise RuntimeError("Blender helper not ready")
++            for count in (1,2):
++                check_case(Path(tmp), count, client)
++            try:
++                rig_object_counts(Path(tmp)/"test2.glb",Path(tmp)/"output1.glb",False)
++            except ValueError as exc:
++                assert "object mismatch" in str(exc)
++            else:
++                raise RuntimeError("Dropped object was accepted")
++        finally:
++            if child.poll() is None:
++                child.terminate()
++                try:
++                    child.wait(timeout=10)
++                except subprocess.TimeoutExpired:
++                    child.kill()
++                    child.wait(timeout=10)
++
++
++if __name__=="__main__":
++    main()

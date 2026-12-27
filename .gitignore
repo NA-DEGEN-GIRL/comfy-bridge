@@ -15,6 +15,7 @@
 !/tests/test_*.py
 !/workflows/3d/*.json
 !/docs/*.md
+!/docs/rig-multi.patch
 !/.github/workflows/test.yml
 
 **/__pycache__/

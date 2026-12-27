@@ -6,6 +6,110 @@ Run 3D and motion jobs from a terminal or an agent. Both hosts use the same comm
 
 Use this project if you want an agent to submit a job on one computer, recover it by ID from another and verify every downloaded file. For an existing ComfyUI deployment, start with the [gateway contract](docs/protocol.md#gateway-contract) and [API graphs](workflows/3d/). The [loopback test server](tests/test_bridge.py) shows how to exercise the client without a live worker.
 
+## Workflow at a glance
+
+[Try it without a GPU](#try-it-without-a-gpu) · [Install the CLI](#install-from-a-git-checkout)
+
+Pick a branch for the input you have. Each command runs one job. A script or
+agent can pass a completed job ID to the next command without downloading
+and uploading the intermediate files.
+
+```text
+Input
+├─ Images → textured GLB
+│  ├─ One front image     → trellis                     → TRELLIS.2
+│  ├─ Front + 1–3 views   → multiview                   → TRELLIS.2
+│  ├─ 1–4 views, Pixal3D  → multiview --engine pixal3d  → Pixal3D
+│  └─ Each route includes
+│     ├─ Prepare views → generate mesh → simplify → unwrap UVs
+│     ├─ Apply material → MV-Adapter 1024 by default
+│     └─ Optimize for a file size limit if --max-size-mb is set
+├─ Mesh → rig or parts
+│  ├─ Add skeleton and weights → rig                   → SkinTokens
+│  ├─ Keep existing skeleton   → rig --mode weights    → SkinTokens
+│  ├─ Split automatically      → segment → CPU shape grouping → part GLBs
+│  └─ Select parts with points → views → pick points on one of 12 images
+│                               → segment VIEWS_ID --parts … → GeoSAM2
+│                                 Add --split for individual part GLBs
+└─ Motion → joint data
+   ├─ Video of one person → gemx   → GEM-X
+   ├─ Text description    → kimodo → Kimodo
+   └─ Two motion job IDs  → transition (choose an engine)
+      ├─ --engine motionbricks → automatic transition length
+      └─ --engine kimodo       → configurable length and optional prompt
+```
+
+**Mesh defaults.** `high` targets 30,000 triangles. The final texture atlas
+is 1K for `trellis` and 2K for `multiview` at the default resolution.
+`--texture auto` normally runs MV-Adapter with front priority and seam
+correction. If that pass fails, the worker keeps the original material and
+records a warning. Choose `--texture native` to skip it or `--texture ultratex`
+to request UltraTex.
+
+**Where jobs run.** The CLI connects to the Comfy3D gateway over SSH from a
+workstation or directly on the gateway host. The gateway schedules a ComfyUI
+worker. By default, the CLI waits, verifies the downloaded files and saves
+them alongside `receipt.json` in `OUT/ID/`. With `--submit-only`, you get
+the ID immediately. Use `fetch ID` on either host to wait and download.
+You can check progress with `status ID`.
+
+**Where the bridge stops.** For example, `trellis → rig` gives you a skinned
+GLB, while `gemx` gives you motion from a video. Your animation workflow
+applies the motion to that rig, checks contact and makes edits in Blender.
+
+[Views](#prepare-multiple-views) · [Mesh quality](#choose-mesh-quality) ·
+[Textures](#choose-the-texture-pass) · [Rigging](#rig-a-mesh) ·
+[Parts](#split-a-mesh-into-parts) · [Motion](#choose-motion-inputs) ·
+[Local gallery](#compare-results-locally)
+
+<details>
+<summary>한국어로 전체 흐름 보기</summary>
+
+입력에 맞는 작업을 골라 실행해. 모델 생성 후 리깅이나 파츠 분리가 필요하면
+완료된 작업 ID를 다음 명령에 넘겨. 각 작업은 독립적으로 실행할 수 있어.
+
+```text
+요청
+├─ 이미지로 3D 모델 만들기
+│  ├─ 정면 1장       → trellis                       → TRELLIS.2
+│  ├─ 정면 포함 2~4장 → multiview                    → TRELLIS.2
+│  ├─ Pixal3D 1~4장  → multiview --engine pixal3d    → Pixal3D
+│  └─ 공통 처리
+│     ├─ 이미지 전처리 → 메시 생성 → 면수 축소 → UV 펼치기
+│     ├─ 재질 적용
+│     │  ├─ 기본 → MV-Adapter 1024 · 정면 우선 · 경계 보정
+│     │  ├─ native → 원본 재질 유지
+│     │  └─ ultratex → UltraTex 사용
+│     └─ 용량 제한을 지정했다면 최적화 → 재질을 입힌 GLB
+├─ 모델 파일이나 작업 ID로 추가 처리
+│  ├─ 자동 리깅 → rig → SkinTokens → 뼈대와 가중치가 있는 GLB
+│  ├─ 뼈대 유지 → rig --mode weights → 가중치만 다시 계산
+│  ├─ 자동 분리 → segment → CPU에서 형태별로 분리 → 전체 및 개별 GLB
+│  └─ 위치 지정 → views → 12장 중 한 장에 점 지정
+│                → segment VIEWS_ID --parts … → GeoSAM2로 분리
+│                  개별 GLB가 필요하면 --split 추가
+└─ 모션 데이터 만들기
+   ├─ 한 사람이 나오는 영상 → gemx → GEM-X로 동작 추출
+   ├─ 동작 설명 → kimodo → Kimodo로 동작 생성
+   └─ 모션 작업 ID 두 개 → transition → 연결 엔진 직접 선택
+      ├─ MotionBricks → 연결 시간 자동 결정
+      └─ Kimodo → 연결 시간과 동작 설명 지정 가능
+```
+
+기본 품질은 `high`로 목표 3만 면이야. 기본 해상도에서 최종 텍스처는
+`trellis`가 1K, `multiview`가 2K야. 기본 재질 처리가 실패하면 원본 재질을
+유지하고 `receipt.json`에 경고를 남겨.
+
+작업 PC에서는 SSH로, 서버에서는 직접 게이트웨이에 연결해. 게이트웨이가
+워커를 배정하면 CLI는 작업이 끝날 때까지 기다렸다가 결과를 검증하고
+실행한 컴퓨터의 `OUT/ID/`에 저장해. `--submit-only`로 ID만 먼저 받았다면
+어느 쪽에서든 `status ID`로 진행 상황을 확인하고 `fetch ID`로 결과를 받을 수 있어.
+
+`gallery`로 결과를 비교할 수 있어. 추출한 동작을 캐릭터에 입히고
+손 위치나 관통을 다듬는 과정은 Blender 등에서 따로 진행해.
+
+</details>
+
 ## Try it without a GPU
 
 From the checkout, use Python 3.11 or later (`python3` on Linux).
@@ -367,6 +471,18 @@ comfy-bridge transition CLIP_ID CLIP_ID --engine kimodo --end-frame 14 --start-f
 SkinTokens creates a draft skeleton and skin weights by default. To keep
 an existing compatible skeleton and bind transforms, use `--mode weights`
 with a skinned GLB or the ID of a completed rig job.
+
+For a character made of multiple objects, pass the complete GLB to `rig`.
+The updated worker binds the separate mesh objects to one skeleton, including
+small accessories. Each object keeps its own weights. In `receipt.json`,
+`info.rig_objects` reports the `input`, `output` and `skinned` mesh object
+counts. In automatic mode all three must match. These counts track instances,
+so a mesh with several materials can still count as one object. Older workers
+may omit this field. Inspect deformation separately.
+
+Worker maintainers can review the [SkinTokens fix and CPU regression test](docs/rig-multi.patch).
+It targets the Comfy3D worker layout documented in the patch header.
+Installing the CLI leaves the worker unchanged.
 
 ```sh
 comfy-bridge rig model.glb --submit-only
