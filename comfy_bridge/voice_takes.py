@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import stat
 import wave
@@ -38,9 +39,11 @@ def _take(name, role, anchor):
             raise ValueError
         files = manifest(receipt)
         info = receipt["info"]
-        entry, = [item for item in files if item["filename"] == path.name]
-        take, = [item for item in info["takes"] if item["wav"] == path.name]
-        if not path.name.endswith(".wav") or info["language"] not in LANGUAGES:
+        # Follow the client's path semantics and retain the receipt's canonical spelling.
+        basename = os.path.normcase(path.name)
+        entry, = [item for item in files if os.path.normcase(item["filename"]) == basename]
+        take, = [item for item in info["takes"] if os.path.normcase(item["wav"]) == basename]
+        if path.suffix.lower() != ".wav" or info["language"] not in LANGUAGES:
             raise ValueError
         text = info["text"]
         options = info.get("options", {})
@@ -82,7 +85,7 @@ def _take(name, role, anchor):
     except (BridgeError, ValueError):
         reject("Expected an intact 44.1 kHz mono PCM16 speech output.")
     return pcm, spoken, {
-        "role": role, "job": receipt["id"], "wav": path.name, "seed": seed,
+        "role": role, "job": receipt["id"], "wav": entry["filename"], "seed": seed,
         "sha256": digest, "language": info["language"], "warnings": warnings,
     }
 
@@ -96,6 +99,10 @@ def assemble(names):
         parts.append(pcm)
         lines.append(text)
         selected.append(take)
+    transcript = " ".join(lines)
+    if len(transcript) > TRANSCRIPT_LIMIT:
+        invalid("Choose shorter takes. The combined transcript including spaces must fit "
+                f"{TRANSCRIPT_LIMIT} characters.", "from_takes")
     frames = sum(len(part) // 2 for part in parts) + 2 * (len(GAP) // 2)
     limits = SPEECH_REFERENCE["seconds"]
     if not limits["min"] * RATE <= frames <= limits["max"] * RATE:
@@ -105,7 +112,7 @@ def assemble(names):
     with wave.open(output, "wb") as stream:
         stream.setparams((1, 2, RATE, 0, "NONE", ""))
         stream.writeframes(GAP.join(parts))
-    return selected[0]["language"], " ".join(lines), output.getvalue(), {
+    return selected[0]["language"], transcript, output.getvalue(), {
         "sources": selected, "seconds": round(frames / RATE, 4),
         "warnings": [] if 8 * RATE <= frames <= 13 * RATE else ["outside_target_duration"],
     }

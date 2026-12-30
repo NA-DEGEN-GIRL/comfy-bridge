@@ -77,8 +77,9 @@ class SelectedTakesTests(unittest.TestCase):
         return result
 
     def reject(self, *extra, args=None):
-        self.create(*extra, expected=2, args=args)
+        result = self.create(*extra, expected=2, args=args)
         self.assertFalse(self.dest.exists())
+        return result["error"]
 
     def test_exact_audio_transcript_provenance_and_reuse(self):
         self.receipts[1]["info"]["takes"][0]["warnings"] = ["peak_at_full_scale"]
@@ -110,12 +111,24 @@ class SelectedTakesTests(unittest.TestCase):
         self.frames[2] -= 1
         self.lines[2] = "a" * (301 - len("Stay here. Wait! "))
         self.record(2)
-        self.reject()
+        error = self.reject()
+        self.assertEqual(error["field"], "from_takes")
+        self.assertIn("300", error["message"])
+        self.assertNotIn("--reference-text", error["message"])
         self.lines[2] = self.lines[2][:-1]
         self.record(2)
         data = self.create()["data"]
         self.assertEqual(data["seconds"], 15)
         self.assertEqual(data["warnings"], ["outside_target_duration"])
+
+    def test_take_name_follows_client_filesystem(self):
+        alternate = self.paths[0].with_name("Take-02.WAV")
+        flags = ["--from-takes", str(alternate), *self.args[2:]]
+        if alternate.is_file() and alternate.samefile(self.paths[0]):
+            data = self.create(args=flags)["data"]
+            self.assertEqual(data["sources"][0]["wav"], "take-02.wav")
+        else:
+            self.reject(args=flags)
 
     def test_short_expression_preserved(self):
         self.frames[1] = RATE // 2
