@@ -10,7 +10,7 @@ Use this project if you want an agent to submit a job on one computer, recover i
 
 [Try it without a GPU](#try-it-without-a-gpu) · [Install the CLI](#install-from-a-git-checkout)
 
-Pick a branch for the input you have. Each command runs one job. A script or
+Pick a branch for the input you have. Each generation runs one job. A script or
 agent can pass a completed job ID to the next command without downloading
 and uploading the intermediate files.
 
@@ -32,7 +32,9 @@ Input
 │                               → segment VIEWS_ID --parts … → GeoSAM2
 │                                 Add --split for individual part GLBs
 ├─ Spoken line → speech → local ZONOS3-Small Q4
-│  ├─ Optional acting direction or reference WAV with transcript
+│  ├─ Cast a new voice → describe it in --direction → audition takes
+│  ├─ Save a selected WAV + transcript → voice create DIR (offline)
+│  ├─ Reuse a character → speech --profile DIR + scene direction
 │  └─ 1–10 takes → WAV + Ogg per seed → caller chooses
 └─ Motion → joint data
    ├─ Video of one person → gemx   → GEM-X
@@ -92,7 +94,9 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 │                → segment VIEWS_ID --parts … → GeoSAM2로 분리
 │                  개별 GLB가 필요하면 --split 추가
 ├─ 대사 한 줄 → speech → 로컬 ZONOS3-Small Q4
-│  ├─ 연기 지시 또는 참고 음성과 대본을 함께 지정할 수 있음
+│  ├─ 배역 정하기 → --direction으로 음색을 설명하고 후보를 들어보기
+│  ├─ 선택한 WAV와 실제 발화문 → voice create DIR로 로컬에 저장
+│  ├─ 같은 캐릭터의 다음 대사 → speech --profile DIR에 장면별 연기 지시 추가
 │  └─ 기본 5개 후보 → 시드별 WAV와 OGG 반환 → 호출한 쪽에서 선택
 └─ 모션 데이터 만들기
    ├─ 한 사람이 나오는 영상 → gemx → GEM-X로 동작 추출
@@ -112,9 +116,11 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 어느 쪽에서든 `status ID`로 진행 상황을 확인하고 `fetch ID`로 결과를 받을 수 있어.
 
 대사는 `comfy-bridge speech "뒤로 물러나! 다리가 무너진다!" --direction "달려오는 동료에게 숨 가쁘게 외친다." --out ./voices`처럼 요청해.
-같은 인물의 다음 대사는 선택한 WAV와 실제로 발음한 문장을
-`--reference`와 `--reference-text`로 넘겨. 참고 음성은 생략해도 돼.
-`gallery --root ./voices`에서 시드 버튼으로 각 후보를 들어볼 수 있어.
+처음부터 참고 음성이 없어도 돼. `--direction`에 음역과 말투를 적고
+`gallery --root ./voices`에서 후보를 들어봐. 깨끗하고 대사가 온전한 후보를 고른 뒤
+[캐릭터별로 저장](#reuse-a-character-voice)해. 이미 쓸 수 있는 녹음이 있으면 바로 저장해도 돼.
+다음 대사부터는 같은 프로필과 장면별 연기 지시를 사용해. 항상 같은 녹음을 참고하지만
+감정에 따라 음색이 달라질 수 있으니 평소 말투와 외침을 모두 비교해 봐.
 
 `gallery`로 결과를 비교할 수 있어. 추출한 동작을 캐릭터에 입히고
 손 위치나 관통을 다듬는 과정은 Blender 등에서 따로 진행해.
@@ -457,6 +463,32 @@ comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --r
 - With enough free VRAM the worker runs on CUDA. On smaller cards it can
   keep part of the model in system RAM. `info.execution` records the choice.
   Both paths respect the operator's existing GPU selection.
+
+### Reuse a character voice
+
+1. If you already have a permitted recording, skip casting. Otherwise, describe
+   the character's pitch, timbre and speaking style in `--direction`. Generate
+   a few takes of an ordinary line. Choose a clean, complete take by ear.
+2. Save the chosen WAV and exactly what it says with `voice create`. Replace
+   `JOB_ID` and the take number below with the selected result. Leave acting
+   cues out of the transcript.
+3. For every new line, pass the same folder in `--profile`. Vary the scene
+   direction and seed as needed. Listen for voice drift, especially in shouts
+   and whispers. Reusing the reference does not guarantee identical timbre.
+
+```sh
+comfy-bridge speech "여기서 기다려. 금방 돌아올게." --voice female --direction "밝고 맑은 높은 목소리. 친구에게 편하게 말한다." --out ./takes
+comfy-bridge voice create ./voices/aria --reference ./takes/JOB_ID/take-03.wav --reference-text "여기서 기다려. 금방 돌아올게."
+comfy-bridge speech "들려? 누가 오고 있어." --profile ./voices/aria --direction "아주 작게 속삭인다." --out ./takes
+```
+
+Creating the folder is offline and refuses to overwrite an existing path.
+Keep both `voice.json` and `reference.wav` private. Copy the complete folder
+to reuse it on another client. `speech` checks both files and sends the
+reference and transcript to the configured gateway. It inherits the profile
+language (default `ko`, set `--language en` at creation for English).
+Use either a profile or the two manual reference flags. A broken profile
+stops the request before submission. See [speech details](docs/protocol.md#speech).
 
 ## Compare results locally
 

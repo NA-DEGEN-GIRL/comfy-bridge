@@ -1,0 +1,187 @@
+"""Local voice profiles. Only the validated WAV and speech inputs go to the gateway."""
+
+import hashlib
+import json
+import re
+import stat
+import struct
+from contextlib import suppress
+from pathlib import Path
+
+from . import invalid
+
+LANGUAGES = ["ko", "en"]
+TRANSCRIPT_LIMIT = 300
+SPEECH_REFERENCE = {
+    "encoding": "integer PCM WAV",
+    "channels": [1, 2],
+    "bits_per_sample": [16, 24, 32],
+    "sample_rate_hz": {"min": 16000, "max": 48000},
+    "seconds": {"min": 1, "max": 15},
+    "max_bytes": 8 * 1024**2,
+}
+
+
+def check_speech_text(key, value):
+    if not isinstance(value, str) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", value):
+        invalid(f"{key} must be text without control characters.", key)
+    if re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.IGNORECASE):
+        invalid("Omit speaker, backchannel and <|...|> control tokens.", key)
+    if key != "direction" and not re.sub(r"\[[^\[\]]*\]", "", value).strip():
+        invalid(f"{key} must contain spoken words outside [tags].", key)
+    if key == "reference_text" and len(value) > TRANSCRIPT_LIMIT:
+        invalid(f"Supply at most {TRANSCRIPT_LIMIT} characters for --reference-text.", key)
+
+
+def check_reference(path):
+    """Check RIFF lengths and integer PCM, including extensible WAV on Python 3.11."""
+    limits = SPEECH_REFERENCE
+
+    def bad_wav():
+        invalid(
+            "Use a complete 1-15 second PCM WAV, mono or stereo, 16/24/32-bit integer, "
+            "16000-48000 Hz and at most 8 MiB.",
+            "reference",
+        )
+
+    if path.stat().st_size > limits["max_bytes"]:
+        bad_wav()
+    with path.open("rb") as stream:
+        data = stream.read(limits["max_bytes"] + 1)
+    if not 12 <= len(data) <= limits["max_bytes"]:
+        bad_wav()
+    riff, size, wave = struct.unpack_from("<4sI4s", data)
+    if riff != b"RIFF" or wave != b"WAVE" or size + 8 != len(data):
+        bad_wav()
+
+    offset = 12
+    fmt = payload = None
+    while offset < len(data):
+        if offset + 8 > len(data):
+            bad_wav()
+        chunk, length = struct.unpack_from("<4sI", data, offset)
+        offset += 8
+        end = offset + length
+        if end > len(data):
+            bad_wav()
+        if chunk == b"fmt ":
+            if fmt is not None or length < 16:
+                bad_wav()
+            fmt = memoryview(data)[offset:end]
+        elif chunk == b"data":
+            if fmt is None or payload is not None:
+                bad_wav()
+            payload = length
+        # RIFF pads odd-length chunks to the next word boundary.
+        offset = end + (length & 1)
+    if payload is None:
+        bad_wav()
+    encoding, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", fmt)
+    if encoding == 0xFFFE:  # WAVE_FORMAT_EXTENSIBLE with KSDATAFORMAT_SUBTYPE_PCM
+        pcm = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
+        if len(fmt) < 40 or fmt[24:40] != pcm:
+            bad_wav()
+        extra, valid_bits = struct.unpack_from("<HH", fmt, 16)
+        if not 22 <= extra <= len(fmt) - 18 or valid_bits not in (0, bits):
+            bad_wav()
+    elif encoding != 1:
+        bad_wav()
+    hz, seconds = limits["sample_rate_hz"], limits["seconds"]
+    if (
+        channels not in limits["channels"]
+        or bits not in limits["bits_per_sample"]
+        or not hz["min"] <= rate <= hz["max"]
+        or align != channels * (bits // 8)
+        or byte_rate != rate * align
+        or payload % align
+        or not seconds["min"] * byte_rate <= payload <= seconds["max"] * byte_rate
+    ):
+        bad_wav()
+    return data
+
+
+def _manifest(language, transcript, audio):
+    check_speech_text("reference_text", transcript)
+    if language not in LANGUAGES:
+        invalid("Use a profile with language ko or en.", "profile")
+    fields = {
+        "schema_version": 1,
+        "language": language,
+        "reference_text": transcript,
+        "reference_sha256": hashlib.sha256(audio).hexdigest(),
+    }
+    # A second digest also catches a changed transcript or language on disk.
+    canonical = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+    return dict(fields, profile_sha256=hashlib.sha256(canonical).hexdigest())
+
+
+def create_profile(args):
+    source = Path(args.reference)
+    if source.suffix.lower() != ".wav" or not source.is_file():
+        invalid("Select an existing .wav file for --reference.", "reference")
+    audio = check_reference(source)
+    fields = _manifest(args.language, args.reference_text, audio)
+    folder = Path(args.folder)
+    try:
+        folder.mkdir(mode=0o700, parents=True)
+    except FileExistsError:
+        invalid("Choose a new profile folder. Existing files and folders are never replaced.", "folder")
+
+    created = []
+    try:
+        for name, data in (
+            ("reference.wav", audio),
+            ("voice.json", (json.dumps(fields, ensure_ascii=False, indent=2) + "\n").encode()),
+        ):
+            path = folder / name
+            with path.open("xb") as stream:
+                created.append(path)
+                stream.write(data)
+    except (OSError, KeyboardInterrupt):
+        for path in created:
+            with suppress(OSError):
+                path.unlink()
+        with suppress(OSError):
+            folder.rmdir()
+        raise
+    return {
+        "folder": str(folder.absolute()),
+        "language": args.language,
+        "reference_sha256": fields["reference_sha256"],
+        "profile_sha256": fields["profile_sha256"],
+    }
+
+
+def _plain(path, kind):
+    info = path.lstat()
+    # Windows directory junctions are reparse points, even on Python 3.11.
+    junction = hasattr(info, "st_reparse_tag") and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+    if not kind(info.st_mode) or junction:
+        invalid("Use a regular profile folder and files without links or junctions.", "profile")
+
+
+def load_profile(name):
+    folder = Path(name)
+    manifest = folder / "voice.json"
+    clip = folder / "reference.wav"
+    try:
+        if not name:
+            raise ValueError
+        _plain(folder, stat.S_ISDIR)
+        _plain(manifest, stat.S_ISREG)
+        _plain(clip, stat.S_ISREG)
+        with manifest.open("rb") as stream:
+            raw = stream.read(8193)
+        if len(raw) > 8192:
+            raise ValueError
+        fields = json.loads(raw.decode("utf-8"))
+        if not isinstance(fields, dict) or type(fields.get("schema_version")) is not int:
+            raise ValueError
+        audio = check_reference(clip)
+        expected = _manifest(fields["language"], fields["reference_text"], audio)
+    except (OSError, ValueError, KeyError, RecursionError):
+        invalid("Cannot read this profile. Copy the complete folder created by voice create.", "profile")
+    if fields != expected:
+        invalid("Voice profile changed or unsupported. Restore both original files or create a new profile.", "profile")
+    # The uploader sends this snapshot even if the file changes while waiting for a GPU.
+    return fields["language"], fields["reference_text"], audio

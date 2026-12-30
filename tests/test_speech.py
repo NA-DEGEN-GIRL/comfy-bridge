@@ -1,6 +1,7 @@
 """Speech command discovery and validation without a gateway or model."""
 
 import contextlib
+import hashlib
 import io
 import json
 import shlex
@@ -33,6 +34,7 @@ class SpeechTests(unittest.TestCase):
         self.path = Path(folder.name) / "clip.wav"
         self.path.write_bytes(pcm())
         self.ref = ["--reference", str(self.path), "--reference-text", "오랜만이야."]
+        self.profile = self.path.parent / "voices" / "아리아 1"
         self.parser = parser()
 
     def check(self, *args):
@@ -49,6 +51,7 @@ class SpeechTests(unittest.TestCase):
         self.assertIn(result["error"]["code"], ("USAGE", "INVALID_INPUT"))
 
     def test_catalog_help_and_api_examples(self):
+        self.assertIn("voice create", catalog()["commands"]["voice"])
         spec = catalog()["tasks"]["speech"]
         self.assertEqual(spec["model"], "ZONOS3-Small")
         self.assertEqual(spec["node"], "Comfy3D_speech")
@@ -57,6 +60,8 @@ class SpeechTests(unittest.TestCase):
         self.assertTrue(inputs["text"]["positional"])
         self.assertEqual(inputs["reference_text"]["cli"], "--reference-text")
         self.assertEqual(inputs["reference"]["extensions"], [".wav"])
+        self.assertTrue(inputs["profile"]["client_only"])
+        self.assertEqual(inputs["profile"]["conflicts_with"], ["reference", "reference_text"])
         self.assertEqual(inputs["language"]["choices"], ["ko", "en"])
         self.assertEqual(inputs["voice"]["choices"], ["female", "male", "any"])
         limits = spec["constraints"]
@@ -76,6 +81,9 @@ class SpeechTests(unittest.TestCase):
             self.assertIn(example, out.getvalue())
             command, task, *args = shlex.split(example)
             self.assertEqual((command, task), ("comfy-bridge", "speech"))
+            if "--profile" in args:
+                self.create(*self.ref)
+                args[args.index("--profile") + 1] = str(self.profile)
             if "--reference" in args:
                 args[args.index("--reference") + 1] = str(self.path)
             self.check(*args)
@@ -86,6 +94,94 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(uploads, {"reference": self.path})
         self.assertEqual(graph["class_type"], spec["node"])
         self.assertEqual(graph["inputs"], dict(params, reference=self.path.name, request_id=""))
+
+    def create(self, *args, expected=0):
+        out = io.StringIO()
+        with patch("comfy_bridge.__main__.settings") as settings, \
+                patch("comfy_bridge.__main__.connect") as connect, contextlib.redirect_stdout(out):
+            code = main(["voice", "create", str(self.profile), *args, "--json"])
+        self.assertEqual(code, expected, out.getvalue())
+        settings.assert_not_called()
+        connect.assert_not_called()
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["ok"], expected == 0)
+        return result["data"]
+
+    def test_voice_profile_portable_and_verified_snapshot(self):
+        saved = self.create(*self.ref)
+        self.assertEqual(Path(saved["folder"]), self.profile)
+        self.assertEqual(saved["language"], "ko")
+        self.assertEqual(saved["reference_sha256"], hashlib.sha256(pcm()).hexdigest())
+        self.assertEqual({x.name for x in self.profile.iterdir()}, {"reference.wav", "voice.json"})
+        manifest = json.loads((self.profile / "voice.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest, {
+            "language": "ko", "reference_text": "오랜만이야.", "schema_version": 1,
+            "reference_sha256": saved["reference_sha256"], "profile_sha256": saved["profile_sha256"],
+        })
+        self.path.unlink()
+        moved = self.profile.rename(self.path.parent / "new location")
+        params, uploads, _ = self.check("어서 와.", "--profile", str(moved), "--direction", "밝게")
+        (moved / "reference.wav").write_bytes(pcm(channels=2))
+        self.assertEqual(uploads, {"reference": pcm()})
+        self.assertNotIn("profile", params)
+        self.assertEqual(params["reference_text"], "오랜만이야.")
+        self.assertEqual(params["direction"], "밝게")
+        self.assertEqual(params["language"], "ko")
+
+    def test_voice_profile_language_and_conflicts(self):
+        self.create(*self.ref[:-1], "Hello.", "--language", "en")
+        opts = ["--profile", str(self.profile)]
+        for extra in ([], ["--language", "en"]):
+            params, _, _ = self.check("Hi!", *opts, *extra)
+            self.assertEqual(params["language"], "en")
+        for extra in (self.ref, self.ref[:2], self.ref[2:], ["--language", "ko"]):
+            self.invalid("Hi!", *opts, *extra)
+
+    def test_voice_profile_bad_source_and_no_clobber(self):
+        for args in (self.ref[:2], self.ref[2:], [*self.ref[:-1], "[laughs]"], [*self.ref[:-1], "x" * 301]):
+            self.create(*args, expected=2)
+        self.path.write_bytes(b"bad")
+        self.create(*self.ref, expected=2)
+        self.assertFalse(self.profile.exists())
+        self.path.write_bytes(pcm())
+        self.create(*self.ref)
+        self.path.write_bytes(pcm(channels=2))
+        self.create(*self.ref, expected=2)
+        self.assertEqual((self.profile / "reference.wav").read_bytes(), pcm())
+
+    def test_invalid_profile_never_connects_or_falls_back(self):
+        self.invalid("안녕.", "--profile", "")
+        opts = ["안녕.", "--profile", str(self.profile)]
+        self.invalid(*opts)
+        self.create(*self.ref)
+        manifest = self.profile / "voice.json"
+        original = json.loads(manifest.read_bytes())
+        for changed in [
+            b"{}", b"[0]", b"\xff", b" " * 9000,
+            *[json.dumps(dict(original, **fields)).encode() for fields in (
+                {"schema_version": True}, {"language": "en"}, {"reference_text": "반가워."},
+                {"reference_text": None}, {"reference_sha256": "0" * 64}, {"profile_sha256": ""},
+                {"reference": "../other.wav"},
+            )],
+        ]:
+            manifest.write_bytes(changed)
+            self.invalid(*opts)
+        manifest.write_text(json.dumps(original), encoding="utf-8")
+        wav = self.profile / "reference.wav"
+        wav.write_bytes(pcm(channels=2))
+        self.invalid(*opts)
+        wav.unlink()
+        self.invalid(*opts)
+
+    def test_voice_profile_rejects_linked_reference(self):
+        self.create(*self.ref)
+        wav = self.profile / "reference.wav"
+        wav.unlink()
+        try:
+            wav.symlink_to(self.path)
+        except OSError:
+            self.skipTest("Symbolic links require permission on this system.")
+        self.invalid("안녕.", "--profile", str(self.profile))
 
     def test_limits_and_whitespace(self):
         text = "[laughs]\n\t" + "가" * 290

@@ -2,7 +2,7 @@
 
 import re
 
-VERSION = "1.14.0"
+VERSION = "1.15.0"
 JOB_ID = re.compile(r"[a-f0-9]{32}")
 
 
@@ -37,6 +37,10 @@ class BridgeError(Exception):
         if self.field:
             result["field"] = self.field
         return result
+
+
+def invalid(message, field=None):
+    raise BridgeError("INVALID_INPUT", message, field=field)
 
 
 def check_id(value):

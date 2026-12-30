@@ -21,6 +21,22 @@ The original input and prompt history may remain on that host. The worker
 cleans its temporary reference and embeddings on normal exit, failure or
 cancellation. It publishes the reference hash, never the embedding.
 
+CLI 1.15.0 adds local voice profiles without changing the workflow.
+`voice create DIR --reference WAV --reference-text TEXT [--language ko|en]`
+creates a new folder offline. It stores a byte-for-byte copy in `reference.wav`
+and a UTF-8 `voice.json` containing `schema_version` (1), `language`,
+`reference_text`, `reference_sha256` and `profile_sha256`. The last digest
+covers the other four fields encoded with Python's
+`json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()`.
+The digests detect accidental changes. Use profiles from trusted sources.
+
+`speech TEXT --profile DIR` checks the files before connecting, then uploads
+the checked WAV bytes and uses the stored transcript and language. The profile
+path stays on the client. Manual reference flags and conflicting languages
+fail locally. To audit the input compare the receipt's `info.reference_sha256`
+with the hash returned by `voice create`. This does not measure the similarity
+of the generated voice to the reference.
+
 `info.takes` lists all outputs in seed order. A take includes its 1-based
 `index`, `seed`, `wav`, `ogg`, duration `seconds`, `generation_seconds`,
 `finish_reason`, normalized absolute `peak`, estimated `lead_in_seconds`

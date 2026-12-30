@@ -4,21 +4,20 @@ import argparse
 import json
 import math
 import re
-import struct
 import textwrap
 from pathlib import Path
 
-from . import JOB_ID, BridgeError, check_id
+from . import JOB_ID, BridgeError, check_id, invalid
+from .voices import (
+    LANGUAGES,
+    SPEECH_REFERENCE,
+    TRANSCRIPT_LIMIT,
+    check_reference,
+    check_speech_text,
+    load_profile,
+)
 
 SEED = {"type": "int", "min": 0, "max": 2147483647, "default": 42}
-SPEECH_REFERENCE = {
-    "encoding": "integer PCM WAV",
-    "channels": [1, 2],
-    "bits_per_sample": [16, 24, 32],
-    "sample_rate_hz": {"min": 16000, "max": 48000},
-    "seconds": {"min": 1, "max": 15},
-    "max_bytes": 8 * 1024**2,
-}
 GLB = {
     "type": "source",
     "extensions": [".glb"],
@@ -372,6 +371,7 @@ TASKS = {
             "korean": 'comfy-bridge speech "[whispers] 조용히 따라와." --direction "긴장한 목소리로" --submit-only',
             "english": 'comfy-bridge speech "We made it!" --language en --voice female --takes 3 --seed 17 --submit-only',
             "reference": 'comfy-bridge speech "다시 만났네." --reference clip.wav --reference-text "오랜만이야." --submit-only',
+            "profile": 'comfy-bridge speech "어서 와." --profile ./voices/aria --direction "반가운 말투로" --submit-only',
         },
         "inputs": {
             "text": {
@@ -382,8 +382,10 @@ TASKS = {
                 "type": "text", "max_chars": 500, "default": "",
                 "help": "Describe the voice and delivery in up to 500 characters.",
             },
-            "language": {"type": "text", "choices": ["ko", "en"], "default": "ko"},
-            "voice": {"type": "text", "choices": ["female", "male", "any"], "default": "any"},
+            "language": {"type": "text", "choices": LANGUAGES, "default": "ko",
+                         "help": "With --profile, omit this flag to use the saved language."},
+            "voice": {"type": "text", "choices": ["female", "male", "any"], "default": "any",
+                      "help": "A casting hint. Use --profile to reuse a specific sample."},
             "takes": {
                 "type": "int", "min": 1, "max": 10, "default": 5,
                 "help": "Number of takes in this job.",
@@ -394,8 +396,13 @@ TASKS = {
                 "help": "Supply the transcript with --reference-text. Voice sample format",
             },
             "reference_text": {
-                "type": "text", "min_chars": 1, "max_chars": 300, "default": None,
+                "type": "text", "min_chars": 1, "max_chars": TRANSCRIPT_LIMIT, "default": None,
                 "help": "Exact words in --reference, 1 to 300 characters.",
+            },
+            "profile": {
+                "type": "directory", "default": None, "client_only": True,
+                "conflicts_with": ["reference", "reference_text"],
+                "help": "Local folder saved with voice create. Reuses the WAV, transcript and language.",
             },
         },
         "constraints": {
@@ -426,6 +433,11 @@ TASKS = {
             "Supply both reference flags or omit both. Use a voice you have permission to use. "
             "The clip must be a 1-15 second integer PCM WAV, mono or stereo, "
             "16/24/32-bit, 16000-48000 Hz, up to 8 MiB.",
+            (
+                "For a recurring character, audition takes with --direction, then save a clean take with "
+                "comfy-bridge voice create. Use --profile DIR alone in place of both reference flags. "
+                "The language must match the profile. Verify voice consistency by listening."
+            ),
             "Submit once for all takes. Seeds start at --seed, increment by one and wrap to 0 after 2147483647. "
             "Read info.takes in the receipt and review each WAV or OGG. No take is selected automatically.",
         ],
@@ -570,6 +582,8 @@ def catalog():
             "config": "resolved settings, alias redacted",
             "doctor": "passive gateway check",
             "recent": "local submission IDs",
+            "voice": "voice create DIR --reference WAV --reference-text TEXT [--language ko|en] "
+                     "saves a new local profile offline. Use speech TEXT --profile DIR to reuse it.",
             "status": "status ID [--wait SECONDS] returns latest status, including failed or still running",
             "fetch": "fetch ID [--timeout SECONDS] [--out DIR]",
             "gallery": "gallery --root DIR [--listen-port PORT] starts a foreground local viewer. Run gallery --setup once.",
@@ -617,6 +631,9 @@ def add_inputs(parser, task):
             # Distinguish omitted flags from explicit overrides and mode-specific controls.
             kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
+            kwargs["default"] = None
+        if task == "speech" and name == "language":
+            # An omitted language inherits the profile's language, or Korean without a profile.
             kwargs["default"] = None
         if task == "segment" and name in ("view", "split"):
             # Distinguish explicit --view 0 and --no-split from engine-specific defaults.
@@ -685,10 +702,6 @@ def add_inputs(parser, task):
             + "\nProcess a part from an earlier split\n" + examples["cpu_shape_part"]
             + "\nGeoSAM2 with points on a rendered view\n" + examples["geosam2"]
         )
-
-
-def invalid(message, field=None):
-    raise BridgeError("INVALID_INPUT", message, field=field)
 
 
 def _node_input(node, name):
@@ -851,72 +864,6 @@ def check_size_support(node, limit):
         )
 
 
-def check_reference(path):
-    """Check RIFF lengths and integer PCM, including extensible WAV on Python 3.11."""
-    limits = SPEECH_REFERENCE
-
-    def bad_wav():
-        invalid(
-            "Use a complete 1-15 second PCM WAV, mono or stereo, 16/24/32-bit integer, "
-            "16000-48000 Hz and at most 8 MiB.",
-            "reference",
-        )
-
-    if path.stat().st_size > limits["max_bytes"]:
-        bad_wav()
-    with path.open("rb") as stream:
-        data = stream.read(limits["max_bytes"] + 1)
-    if not 12 <= len(data) <= limits["max_bytes"]:
-        bad_wav()
-    riff, size, wave = struct.unpack_from("<4sI4s", data)
-    if riff != b"RIFF" or wave != b"WAVE" or size + 8 != len(data):
-        bad_wav()
-
-    offset = 12
-    fmt = payload = None
-    while offset < len(data):
-        if offset + 8 > len(data):
-            bad_wav()
-        chunk, length = struct.unpack_from("<4sI", data, offset)
-        offset += 8
-        end = offset + length
-        if end > len(data):
-            bad_wav()
-        if chunk == b"fmt ":
-            if fmt is not None or length < 16:
-                bad_wav()
-            fmt = memoryview(data)[offset:end]
-        elif chunk == b"data":
-            if fmt is None or payload is not None:
-                bad_wav()
-            payload = length
-        # RIFF pads odd-length chunks to the next word boundary.
-        offset = end + (length & 1)
-    if payload is None:
-        bad_wav()
-    encoding, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", fmt)
-    if encoding == 0xFFFE:  # WAVE_FORMAT_EXTENSIBLE with KSDATAFORMAT_SUBTYPE_PCM
-        pcm = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
-        if len(fmt) < 40 or fmt[24:40] != pcm:
-            bad_wav()
-        extra, valid_bits = struct.unpack_from("<HH", fmt, 16)
-        if not 22 <= extra <= len(fmt) - 18 or valid_bits not in (0, bits):
-            bad_wav()
-    elif encoding != 1:
-        bad_wav()
-    hz, seconds = limits["sample_rate_hz"], limits["seconds"]
-    if (
-        channels not in limits["channels"]
-        or bits not in limits["bits_per_sample"]
-        or not hz["min"] <= rate <= hz["max"]
-        or align != channels * (bits // 8)
-        or byte_rate != rate * align
-        or payload % align
-        or not seconds["min"] * byte_rate <= payload <= seconds["max"] * byte_rate
-    ):
-        bad_wav()
-
-
 def parts_file(name):
     path = Path(name)
     try:
@@ -968,6 +915,16 @@ def validate(args):
     preset = {}
     inputs = TASKS[args.cmd]["inputs"]
     if args.cmd == "speech":
+        if args.profile is not None:
+            if args.reference is not None or args.reference_text is not None:
+                invalid("Omit --reference and --reference-text when using --profile.", "profile")
+            language, transcript, audio = load_profile(args.profile)
+            if args.language is not None and args.language != language:
+                invalid(f"This profile uses {language}. Omit --language or use a matching profile.", "language")
+            params.update(language=language, reference_text=transcript)
+            uploads["reference"] = audio
+        elif args.language is None:
+            params["language"] = inputs["language"]["default"]
         if (args.reference is None) != (args.reference_text is None):
             missing = "reference" if args.reference is None else "reference_text"
             invalid("Supply --reference and --reference-text together or omit both.", missing)
@@ -998,15 +955,10 @@ def validate(args):
     for key, spec in inputs.items():
         value = getattr(args, key)
         if args.cmd == "speech":
-            if value is None:
+            if value is None or spec.get("client_only"):
                 continue
             if "max_chars" in spec:
-                if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", value):
-                    invalid(f"{key} contains a control character.", key)
-                if re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.I):
-                    invalid("Omit speaker, backchannel and <|...|> control tokens.", key)
-                if key != "direction" and not re.sub(r"\[[^\[\]]*\]", "", value).strip():
-                    invalid(f"{key} must contain spoken words outside [tags].", key)
+                check_speech_text(key, value)
         if key in ULTRATEX_INPUTS and value is not None and args.texture != "ultratex":
             invalid(f"--{key.replace('_', '-')} {value} requires --texture ultratex.", key)
         if key == "texture_blend" and args.texture not in MV_TEXTURE_MODES:

@@ -178,7 +178,7 @@ class BridgeTests(unittest.TestCase):
             # Optional references, size limits and GeoSAM2 prompts are omitted by default.
             omitted = {
                 "segment": {"view", "parts"},
-                "speech": {"reference", "reference_text"},
+                "speech": {"reference", "reference_text", "profile"},
             }.get(task, {"max_size_mb"})
             expected = {
                 "file" if key == "source" else key
@@ -1345,6 +1345,26 @@ class BridgeTests(unittest.TestCase):
             },
         }})
         self.assertFalse(self.server.uploads)
+
+    def test_voice_profile_sends_only_worker_inputs(self):
+        source = self.root / "private speaker.WAV"
+        with wave.open(str(source), "wb") as clip:
+            clip.setparams((1, 2, 16000, 0, "NONE", ""))
+            clip.writeframes(bytes(32000))
+        path = str(self.root / "private name")
+        self.call("voice", "create", path, "--language", "en",
+                  "--reference", str(source), "--reference-text", "Hi!")
+        self.assertEqual(self.server.calls, [])
+        self.server.node_info = {"input": {"optional": {"reference": ["STRING"], "reference_text": ["STRING"]}}}
+        self.call("speech", "Stay!", "--direction", "Call out.", "--profile", path,
+                  "--request-id", RID, "--submit-only")
+        name, = self.server.uploads
+        self.assertRegex(name, r"^[a-f0-9]{32}\.wav$")
+        self.assertEqual(self.server.uploads[name], source.read_bytes())
+        self.assertEqual(self.server.prompt["1"]["inputs"], {
+            "text": "Stay!", "direction": "Call out.", "language": "en", "voice": "any",
+            "takes": 5, "seed": 42, "reference": name, "reference_text": "Hi!", "request_id": RID,
+        })
 
     def test_speech_reference_and_recovery(self):
         path = self.root / "voice sample.WAV"

@@ -1,6 +1,7 @@
 """One loopback session per command. Only prepare() may wake ComfyUI."""
 
 import http.client
+import io
 import json
 import math
 import re
@@ -240,8 +241,10 @@ class Client:
                 time.sleep(min(5, remaining))
 
     def upload(self, path):
-        size = path.stat().st_size
-        name = uuid.uuid4().hex + path.suffix.lower()
+        # A voice profile supplies its verified WAV snapshot. Other files stream from disk.
+        snapshot = isinstance(path, bytes)
+        size = len(path) if snapshot else path.stat().st_size
+        name = uuid.uuid4().hex + (".wav" if snapshot else path.suffix.lower())
         boundary = uuid.uuid4().hex
         start = (
             f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{name}"\r\n'
@@ -249,7 +252,7 @@ class Client:
         ).encode()
         end = f"\r\n--{boundary}--\r\n".encode()
         try:
-            with self.connection() as c, path.open("rb") as source:
+            with self.connection() as c, (io.BytesIO(path) if snapshot else path.open("rb")) as source:
                 c.putrequest("POST", "/api/upload/image")
                 c.putheader("Content-Type", "multipart/form-data; boundary=" + boundary)
                 c.putheader("Content-Length", str(len(start) + size + len(end)))

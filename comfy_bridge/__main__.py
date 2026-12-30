@@ -9,6 +9,7 @@ from . import VERSION, BridgeError
 from .config import settings
 from .jobs import execute, preflight, recent
 from .transport import connect
+from .voices import LANGUAGES, create_profile
 from .workflows import TASKS, add_inputs, catalog
 
 try:
@@ -56,6 +57,18 @@ def parser():
         description="Submit and recover Comfy3D jobs from either host.",
     )
     subs = root.add_subparsers(dest="cmd", required=True)
+    voice = subs.add_parser("voice", parents=[shared], help="save a reusable local character voice")
+    create = voice.add_subparsers(dest="action", required=True).add_parser(
+        "create", parents=[shared], help="copy an authorized WAV and its transcript to a new folder",
+        description="Save a voice reference offline. Use one clean speaker and a voice you have permission to use.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='comfy-bridge voice create ./voices/aria --reference take-01.wav --reference-text "안녕."\n'
+               'comfy-bridge speech "다시 만났네." --profile ./voices/aria --submit-only',
+    )
+    create.add_argument("folder", help="new profile directory for voice.json and reference.wav")
+    create.add_argument("--reference", required=True, help="1-15 second integer PCM WAV up to 8 MiB")
+    create.add_argument("--reference-text", required=True, help="spoken words only, 1 to 300 characters")
+    create.add_argument("--language", choices=LANGUAGES, default="ko", help="profile language (default ko)")
     viewer = subs.add_parser(
         "gallery", parents=[shared], help="read-only, loopback-only results viewer"
     )
@@ -134,6 +147,8 @@ def add_download(p, timeout=3600):
 
 
 def run(args):
+    if args.cmd == "voice":
+        return create_profile(args)
     if args.cmd == "gallery":
         from .gallery import start
 

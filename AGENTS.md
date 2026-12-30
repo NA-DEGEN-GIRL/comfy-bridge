@@ -39,10 +39,20 @@ comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --r
 - Defaults are ZONOS3-Small Q4, `ko`, `any`, five takes, seeds 42–46.
   Try `--takes 1` for a smoke test. Set a new starting seed for fresh options.
   A job accepts 1–10 takes. Avoid separate jobs per seed.
-- To reuse a voice with permission, pass both a 1–15 s PCM WAV and the
-  actual spoken words in that clip. Omit acting tags from the transcript.
-  A reference guides the voice and can change expressiveness. Start without
-  one for casting. Keep the selected WAV and transcript in the caller's state.
+- For a new character, describe the voice in `--direction` and audition a few
+  candidates. Skip this step if a permitted reference is already available.
+  Save a clean, complete 1–15 s PCM WAV with the exact words, omitting acting
+  tags. For example, `comfy-bridge voice create ./voices/aria --reference clip.wav --reference-text "여기서 기다려."`.
+  Use `--language en` at creation for English.
+- Keep the profile directory private and map the character ID to it in caller
+  state. Use `comfy-bridge speech "다시 만났네." --profile ./voices/aria --direction "작게 속삭인다." --submit-only`.
+  Reuse the original profile across all lines. Avoid chaining generated takes.
+  Never silently omit a missing profile. On another client copy both files
+  together. The selected recording stays constant but the delivery and
+  perceived voice can drift. Check representative quiet and loud scenes.
+- For a one-off reference use both manual reference flags without `--profile`.
+  Verify `info.reference_used` and compare `info.reference_sha256` with the
+  approved WAV hash. A matching hash confirms which recording was used.
 - Use `data.info.takes` after fetch or `info.takes` in the receipt. Resolve
   each `wav` and `ogg` under `data.folder`. Read the warnings. Listen before
   choosing a take. Check the exact words, delivery, noise and end of line.
