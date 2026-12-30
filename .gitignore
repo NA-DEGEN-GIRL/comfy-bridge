@@ -16,6 +16,7 @@
 !/workflows/3d/*.json
 !/docs/*.md
 !/docs/rig-multi.patch
+!/docs/speech.patch
 !/.github/workflows/test.yml
 
 **/__pycache__/

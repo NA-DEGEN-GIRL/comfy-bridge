@@ -1,0 +1,16 @@
+{
+  "1": {
+    "class_type": "Comfy3D_speech",
+    "inputs": {
+      "text": "다시 만났네.",
+      "direction": "",
+      "language": "ko",
+      "voice": "any",
+      "takes": 5,
+      "seed": 42,
+      "reference": "clip.wav",
+      "reference_text": "오랜만이야.",
+      "request_id": ""
+    }
+  }
+}

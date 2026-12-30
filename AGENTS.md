@@ -22,6 +22,36 @@ Uploads use paths on the calling machine. Results are saved on the machine that 
 - Only use GeoSAM2 when point prompts are supplied. Run `views`, then `segment VIEWS_ID --parts points.json --view 0 --split`. Keep the GLB path out of this command.
 - Keep selection, semantic review and Blender edits in the caller. Use the optional local `gallery` command when a human wants to compare fetched results. It stays in the foreground and has no GPU job controls.
 
+## Local dialogue
+
+Use `speech` for a local Korean or English line. Discover `data.tasks.speech`
+with `capabilities --json`. A single job makes all requested takes. Use one
+speaker and one short utterance. Keep scene descriptions in `--direction`.
+Short cues such as `[deadpan]` or `[whispers]` can precede the words.
+
+```sh
+comfy-bridge speech "뒤로 물러나! 다리가 무너진다!" --direction "멀리 있는 동료를 향해 다급하게 외친다." --submit-only
+comfy-bridge fetch JOB_ID --out ./voices
+comfy-bridge speech "Keep moving!" --language en --takes 1 --seed 70 --submit-only
+comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --reference-text "뒤로 물러나! 다리가 무너진다!" --submit-only
+```
+
+- Defaults are ZONOS3-Small Q4, `ko`, `any`, five takes, seeds 42–46.
+  Try `--takes 1` for a smoke test. Set a new starting seed for fresh options.
+  A job accepts 1–10 takes. Avoid separate jobs per seed.
+- To reuse a voice with permission, pass both a 1–15 s PCM WAV and the
+  actual spoken words in that clip. Omit acting tags from the transcript.
+  A reference guides the voice and can change expressiveness. Start without
+  one for casting. Keep the selected WAV and transcript in the caller's state.
+- Use `data.info.takes` after fetch or `info.takes` in the receipt. Resolve
+  each `wav` and `ogg` under `data.folder`. Read the warnings. Listen before
+  choosing a take. Check the exact words, delivery, noise and end of line.
+  Return all alternatives when the caller cannot audition them.
+- No external speech provider, automatic reroll, ranking or editing runs here.
+  If CUDA and hybrid sound different, compare `info.execution` and retain
+  the accepted WAV. Do not switch the user's GPU selection.
+  [Reference formats, timing and retention](docs/protocol.md#speech).
+
 ## Multiple views
 
 Since CLI 1.8.0, `multiview` defaults to TRELLIS.2 (2–4 images).

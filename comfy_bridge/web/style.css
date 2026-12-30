@@ -265,6 +265,56 @@ aside,
   color: #c1ccce;
   font-size: 13px;
 }
+#panels.speech {
+  min-height: 320px;
+  height: auto;
+}
+#panels.speech .paneFoot {
+  position: static;
+  flex-wrap: wrap;
+  padding: 0 16px 12px;
+}
+#panels.speech ~ .tools small {
+  display: block;
+}
+.speechPlayer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  width: min(100%, 680px);
+  margin: auto;
+  padding: 24px clamp(14px, 3vw, 32px);
+}
+.speechPlayer .script {
+  max-height: 8em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 18px;
+}
+.speechPlayer audio {
+  width: 100%;
+}
+.speechPlayer .seeds,
+.speechPlayer .controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.speechPlayer button,
+.speechPlayer .download {
+  padding: 6px 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.speechPlayer .warning {
+  color: #ffcf98;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.speechPlayer .warning:empty {
+  display: none;
+}
 .paneTop {
   display: flex;
   position: relative;
@@ -602,6 +652,16 @@ a.file {
   letter-spacing: -1px;
   font-weight: 600;
   color: #b8d2d2;
+}
+.cover .excerpt {
+  margin: 16px 13px 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  color: #d5e8e5;
 }
 .badge {
   position: absolute;

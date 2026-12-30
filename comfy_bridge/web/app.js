@@ -24,6 +24,7 @@ const groups = {
   리깅: ["rig"],
   "부위 분리": ["segment", "views"],
   모션: ["transition", "kimodo", "gemx"],
+  음성: ["speech"],
 };
 const engines = {
   trellis: "TRELLIS.2",
@@ -41,6 +42,7 @@ const tasks = {
   kimodo: "글로 만든 모션",
   gemx: "영상에서 추출한 모션",
   transition: "동작 연결",
+  speech: "음성 합성",
 };
 const codes = {
   trellis: "IMAGE TO 3D",
@@ -51,9 +53,12 @@ const codes = {
   kimodo: "TEXT TO MOTION",
   gemx: "VIDEO TO MOTION",
   transition: "MOTION TRANSITION",
+  speech: "TEXT TO SPEECH",
 };
 const label = (j) =>
   j.note.title ||
+  (j.task === "speech" && typeof j.info.text === "string" &&
+    j.info.text.replace(/\[[^\]]*\]/g, "").replace(/\s+/g, " ").trim().slice(0, 48)) ||
   (j.info.options?.prompt || tasks[j.task] || j.task).slice(0, 48) +
     " · " +
     j.id.slice(0, 6);
@@ -61,6 +66,7 @@ const category = (j) =>
   Object.keys(groups).find((g) => groups[g].includes(j.task)) || "모두";
 const cpuShape = (j) => j.task === "segment" && j.info.engine === "cpu_shape";
 function engine(j) {
+  if (j.task === "speech") return j.info.model || "음성 합성";
   if (j.task === "segment") return cpuShape(j) ? "CPU 형상 분리" : "GeoSAM2";
   if (j.task === "transition")
     return j.info.engine === "kimodo" ? "Kimodo" : "MotionBricks";
@@ -93,8 +99,11 @@ const pretty = (k) =>
     "input-right.png": "오른쪽",
     "input-left.png": "왼쪽",
   })[k] ?? String(k.match(/\d+/)?.[0] * 1);
-const sub = (j) =>
-  [
+function sub(j) {
+  if (j.task === "speech")
+    return [engine(j), j.info.language, (j.info.takes?.length || 0) + "개 음성"]
+      .filter(Boolean).join(" · ");
+  return [
     engine(j),
     material(j.info.texture?.applied),
     dur(j) ||
@@ -110,6 +119,7 @@ const sub = (j) =>
                 ? "12시점"
                 : "GLB"),
   ].filter(Boolean).join(" · ");
+}
 let all = [],
   group = "모두",
   active,
@@ -133,6 +143,7 @@ const filtered = () =>
 function compatible(j, k) {
   return (
     j.id !== k.id &&
+    j.task !== "speech" && k.task !== "speech" &&
     ((isMotion(j) && isMotion(k)) ||
       (!isMotion(j) &&
         !isMotion(k) &&
@@ -196,7 +207,9 @@ function drawList() {
       im.alt = "";
       im.src = url;
       cover.append(im);
-    } else cover.append(create("span", "placeholder", engine(j)));
+    } else if (j.task === "speech" && j.info.text)
+      cover.append(create("span", "excerpt", j.info.text));
+    else cover.append(create("span", "placeholder", engine(j)));
     cover.append(create("span", "badge", j.task));
     desc.append(create("b", "", label(j)), create("small", "", sub(j)));
     b.append(cover, desc);
@@ -313,6 +326,13 @@ function details(j = active) {
     out.append(prompt);
   }
   const stats = create("div", "cut");
+  if (j.task === "speech") {
+    if (info.language) row(stats, "언어", ({ko: "한국어", en: "영어"})[info.language] || info.language);
+    if (info.direction) row(stats, "연기 지시", info.direction);
+    if (info.execution) row(stats, "실행 방식", info.execution === "hybrid" ? "GPU + CPU" : "GPU");
+    if (typeof info.reference_used === "boolean") row(stats, "목소리 참고", info.reference_used ? "사용" : "없음");
+    if (Array.isArray(info.takes)) row(stats, "생성한 음성", info.takes.length + "개");
+  }
   if (info.source_views)
     row(stats, "입력", Object.keys(info.source_views).length + "개 시점");
   if (info.resolution || q.resolution)
@@ -370,7 +390,7 @@ function details(j = active) {
     row(stats, "대기 시간", (j.started - j.submitted).toFixed(1) + "초");
   if (has(j, "motion.bvh"))
     row(stats, "BVH 단위", "cm · 미터로 가져올 때 ×0.01");
-  if (j.note.score) row(stats, "사선 실루엣 IoU", j.note.score);
+  if (j.task !== "speech" && j.note.score) row(stats, "사선 실루엣 IoU", j.note.score);
   out.append(stats);
   if (m.topology_by_mesh_node?.length) {
     const checks = create("details", "files");
@@ -459,17 +479,19 @@ function details(j = active) {
     box.append(opts);
     stats.after(box);
   }
-  const file = (j === active && selectedFile) || mainFile(j);
-  out.append(anchor(src(j, file), file + " 받기", "download"));
-  const how = create("div", "cut"),
-    cmd = command(j),
-    txt = create("code", "code", cmd),
-    line = create("div", "entry");
-  const cp = button("복사", () => copy(cp, cmd), "copy");
-  line.append(create("h3", "", "실행 예시"));
-  if (!/[\r\n\u0000-\u001f$&|;<>\x60%!^'()\\]/.test(cmd)) line.append(cp);
-  how.append(line, txt);
-  out.append(how);
+  if (j.task !== "speech") {
+    const file = (j === active && selectedFile) || mainFile(j);
+    out.append(anchor(src(j, file), file + " 받기", "download"));
+    const how = create("div", "cut"),
+      cmd = command(j),
+      txt = create("code", "code", cmd),
+      line = create("div", "entry");
+    const cp = button("복사", () => copy(cp, cmd), "copy");
+    line.append(create("h3", "", "실행 예시"));
+    if (!/[\r\n\u0000-\u001f$&|;<>\x60%!^'()\\]/.test(cmd)) line.append(cp);
+    how.append(line, txt);
+    out.append(how);
+  }
   const report = create("details", "files");
   report.append(
     create("summary", "", num(j.files.length) + "개 결과 파일과 실행 기록"),
@@ -513,6 +535,72 @@ async function get(url, kind) {
     );
   return kind === "json" ? r.json() : r.arrayBuffer();
 }
+function speechPreview(j, place, phase) {
+  const { text, takes } = j.info;
+  const valid = (t) =>
+    t &&
+    has(j, t.wav) && t.wav.endsWith(".wav") &&
+    has(j, t.ogg) && t.ogg.endsWith(".ogg") &&
+    Array.isArray(t.warnings ?? []);
+  if (!Array.isArray(takes) || !takes.length || takes.length > 10 || !takes.every(valid)) {
+    place.replaceChildren(create("span", "", "음성 파일과 실행 기록이 일치하지 않습니다."));
+    return;
+  }
+  const seeds = create("div", "seeds"),
+    audio = create("audio"),
+    warning = create("p", "warning"),
+    error = create("p", "warning"),
+    links = create("div", "controls");
+  seeds.setAttribute("role", "group");
+  seeds.setAttribute("aria-label", "시드별 음성 재생");
+  warning.setAttribute("role", "status");
+  error.setAttribute("role", "alert");
+  audio.controls = true;
+  audio.preload = "metadata";
+  function playbackError() {
+    error.textContent = "음성을 재생할 수 없습니다. 파일과 실행 기록을 확인하세요.";
+  }
+  audio.onerror = playbackError;
+  function choose(take) {
+    audio.pause();
+    error.textContent = "";
+    audio.src = src(j, take.wav);
+    audio.setAttribute("aria-label", "시드 " + take.seed);
+    for (const [i, b] of [...seeds.children].entries()) {
+      b.classList.toggle("active", takes[i] === take);
+      b.setAttribute("aria-pressed", String(takes[i] === take));
+    }
+    const hints = {
+      long_lead_in: "소리가 작게 시작하는 구간이 1초 이상이에요",
+      long_tail: "끝에 조용한 구간이 1초 이상 있어요",
+      near_silent: "음량이 매우 작아요",
+      peak_at_full_scale: "최대 음량에 닿아서 소리가 깨질 수 있어요",
+      generation_limit: "생성 길이 제한에 닿았어요. 끝말을 확인하세요",
+      check_ending: "대사 끝을 확인하세요",
+    };
+    warning.textContent = take.warnings?.length ?
+      "주의 · " + take.warnings.map((w) => Object.hasOwn(hints, w) ? hints[w] : w).join(" · ") : "";
+    phase.textContent = "시드 " + take.seed + " · 길이 " + Number(take.seconds).toFixed(2) +
+      "초 · 합성 " + Number(take.generation_seconds).toFixed(2) + "초";
+    links.replaceChildren(
+      anchor(src(j, take.wav), "WAV 받기", "download"),
+      anchor(src(j, take.ogg), "OGG 받기", "download"),
+    );
+  }
+  for (const take of takes) {
+    const label = "시드 " + take.seed + (take.warnings?.length ? " · 주의" : "");
+    seeds.append(button(label, () => {
+      choose(take);
+      audio.play().catch((e) => {
+        if (e.name !== "AbortError") playbackError();
+      });
+    }));
+  }
+  place.className = "speechPlayer";
+  place.replaceChildren(create("p", "script", text), seeds, audio, warning, error, links);
+  choose(takes[0]);
+  return audio;
+}
 function pane(j, i, token) {
   const pane = create("article", "pane"),
     top = create("div", "paneTop"),
@@ -547,6 +635,10 @@ function pane(j, i, token) {
   $("panels").append(pane);
   const m = { j, place, phase, scene: null, clip: null };
   models.push(m);
+  if (j.task === "speech") {
+    m.audio = speechPreview(j, place, phase);
+    return Promise.resolve();
+  }
   if (j.task === "views") {
     const img = create("img");
     img.src = src(j, match(j, /^color_/)[view]);
@@ -673,11 +765,18 @@ function select(j, compare = false) {
   selectedFile = null;
   render();
 }
+function clearPanels() {
+  for (const m of models) {
+    m.scene?.destroy();
+    m.audio?.pause();
+  }
+  models = [];
+  $("panels").replaceChildren();
+}
 async function render() {
   const token = ++generation;
   window.galleryReady = false;
-  for (const m of models) m.scene?.destroy();
-  models = [];
+  clearPanels();
   sec = 0;
   t0 = 0;
   playing = true;
@@ -685,7 +784,13 @@ async function render() {
   wire = false;
   emphasis = true;
   $("timeline").hidden = true;
-  $("panels").replaceChildren();
+  const speech = active.task === "speech";
+  if (speech) {
+    document.body.classList.remove("wide");
+    $("wide").textContent = "크게 보기";
+  }
+  $("modes").hidden = speech;
+  $("panels").classList.toggle("speech", speech);
   $("panels").classList.toggle("duo", !!second);
   $("heading").textContent = second
     ? (active.note.compare === second.id && active.note.compareTitle) ||
@@ -697,7 +802,7 @@ async function render() {
   $("one").classList.toggle("active", !second);
   $("two").classList.toggle("active", !!second);
   $("two").disabled = !candidate(active);
-  $("toolbuttons").hidden = active.task === "views";
+  $("toolbuttons").hidden = speech || active.task === "views";
   $("wire").hidden = isMotion(active);
   $("wire").classList.remove("active");
   $("turn").classList.remove("active");
@@ -710,11 +815,13 @@ async function render() {
   $("colour").textContent = showRig
     ? (showParts ? "뼈대와 부품 색상" : "뼈대 표시")
     : "부품별 색상";
-  $("hint").textContent = isMotion(active)
-    ? "77관절 동작 미리보기 · 드래그로 회전"
-    : active.task === "views"
-      ? "시점 번호를 선택해 확인하세요."
-      : "드래그로 회전 · 휠로 확대";
+  $("hint").textContent = speech
+    ? "시드를 누르면 해당 음성을 처음부터 재생합니다."
+    : isMotion(active)
+      ? "77관절 동작 미리보기 · 드래그로 회전"
+      : active.task === "views"
+        ? "시점 번호를 선택해 확인하세요."
+        : "드래그로 회전 · 휠로 확대";
   const hash = active.id + (second ? "~" + second.id : "");
   history.replaceState(null, "", "#" + hash);
   drawList();
@@ -820,8 +927,7 @@ async function init() {
       : "";
     if (!all.length) {
       generation++;
-      for (const m of models) m.scene?.destroy();
-      models = [];
+      clearPanels();
       window.galleryReady = false;
       $("categories").replaceChildren();
       return;

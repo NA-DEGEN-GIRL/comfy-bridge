@@ -1,6 +1,6 @@
 # comfy-bridge
 
-Run 3D and motion jobs from a terminal or an agent. Both hosts use the same commands. A workstation uses a short-lived OpenSSH tunnel. The machine running the gateway connects to its own loopback interface. The only runtime dependencies are Python 3.11+ and, for SSH mode, the system OpenSSH client.
+Run 3D, motion and dialogue jobs from a terminal or an agent. Both hosts use the same commands. A workstation uses a short-lived OpenSSH tunnel. The machine running the gateway connects to its own loopback interface. The only client runtime dependencies are Python 3.11+ and, for SSH mode, the system OpenSSH client.
 
 **For live jobs you need a compatible Comfy3D gateway and matching ComfyUI output nodes.** This repository provides the client, API examples and tests. It does not install the gateway, nodes or models. A stock ComfyUI port will fail the identity check.
 
@@ -31,6 +31,9 @@ Input
 │  └─ Select parts with points → views → pick points on one of 12 images
 │                               → segment VIEWS_ID --parts … → GeoSAM2
 │                                 Add --split for individual part GLBs
+├─ Spoken line → speech → local ZONOS3-Small Q4
+│  ├─ Optional acting direction or reference WAV with transcript
+│  └─ 1–10 takes → WAV + Ogg per seed → caller chooses
 └─ Motion → joint data
    ├─ Video of one person → gemx   → GEM-X
    ├─ Text description    → kimodo → Kimodo
@@ -60,7 +63,7 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 [Views](#prepare-multiple-views) · [Mesh quality](#choose-mesh-quality) ·
 [Textures](#choose-the-texture-pass) · [Rigging](#rig-a-mesh) ·
 [Parts](#split-a-mesh-into-parts) · [Motion](#choose-motion-inputs) ·
-[Local gallery](#compare-results-locally)
+[Dialogue](#generate-local-dialogue) · [Local gallery](#compare-results-locally)
 
 <details>
 <summary>한국어로 전체 흐름 보기</summary>
@@ -88,6 +91,9 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 │  └─ 위치 지정 → views → 12장 중 한 장에 점 지정
 │                → segment VIEWS_ID --parts … → GeoSAM2로 분리
 │                  개별 GLB가 필요하면 --split 추가
+├─ 대사 한 줄 → speech → 로컬 ZONOS3-Small Q4
+│  ├─ 연기 지시 또는 참고 음성과 대본을 함께 지정할 수 있음
+│  └─ 기본 5개 후보 → 시드별 WAV와 OGG 반환 → 호출한 쪽에서 선택
 └─ 모션 데이터 만들기
    ├─ 한 사람이 나오는 영상 → gemx → GEM-X로 동작 추출
    ├─ 동작 설명 → kimodo → Kimodo로 동작 생성
@@ -104,6 +110,11 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 워커를 배정하면 CLI는 작업이 끝날 때까지 기다렸다가 결과를 검증하고
 실행한 컴퓨터의 `OUT/ID/`에 저장해. `--submit-only`로 ID만 먼저 받았다면
 어느 쪽에서든 `status ID`로 진행 상황을 확인하고 `fetch ID`로 결과를 받을 수 있어.
+
+대사는 `comfy-bridge speech "뒤로 물러나! 다리가 무너진다!" --direction "달려오는 동료에게 숨 가쁘게 외친다." --out ./voices`처럼 요청해.
+같은 인물의 다음 대사는 선택한 WAV와 실제로 발음한 문장을
+`--reference`와 `--reference-text`로 넘겨. 참고 음성은 생략해도 돼.
+`gallery --root ./voices`에서 시드 버튼으로 각 후보를 들어볼 수 있어.
 
 `gallery`로 결과를 비교할 수 있어. 추출한 동작을 캐릭터에 입히고
 손 위치나 관통을 다듬는 과정은 Blender 등에서 따로 진행해.
@@ -161,6 +172,7 @@ comfy-bridge status JOB_ID --wait 60
 comfy-bridge fetch JOB_ID --out ./assets
 comfy-bridge kimodo "A person walks forward at a relaxed pace." --seconds 2 --out ./assets
 comfy-bridge gemx walk.mp4 --submit-only
+comfy-bridge speech "Stay behind me!" --language en --submit-only
 comfy-bridge rig mesh.glb --submit-only
 comfy-bridge segment item.glb --submit-only
 ```
@@ -171,6 +183,7 @@ Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Eve
 | --- | --- | --- |
 | `trellis` | TRELLIS.2 from PNG, JPEG or WebP | Textured GLB |
 | [`multiview`](#prepare-multiple-views) | TRELLIS.2 by default (2–4 views) or explicit Pixal3D (1–4 views) | Textured GLB, metrics, inputs |
+| [`speech`](#generate-local-dialogue) | **ZONOS3-Small Q4** for one speaker | 1–10 WAV and Ogg pairs, per-take timings and seeds |
 | [`gemx`](#choose-motion-inputs) | **GEM-X** for motion extraction from a single-person video | NPZ, JSON and PT |
 | `kimodo` | Kimodo from a motion description | BVH, NPZ and JSON |
 | `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
@@ -415,6 +428,36 @@ may have fewer triangles or smaller textures than requested. Inspect
 An unreachable limit fails the job. See the
 [worker protocol and migration notes](docs/protocol.md#triangle-targets).
 
+## Generate local dialogue
+
+`speech` takes one line for one speaker. A single request reuses one model load
+for all takes. The gateway synthesizes on the configured host using
+ZONOS3-Small Q4_0. There is no cloud fallback or automatic selection.
+
+```sh
+comfy-bridge speech "뒤로 물러나! 다리가 무너진다!" --out ./voices
+comfy-bridge speech "[deadpan] 또 막다른 길이네." --direction "친구를 살짝 놀리다가 끝에서 힘을 뺀다." --voice female --takes 3 --seed 17 --out ./voices
+comfy-bridge speech "Stay down!" --language en --voice male --takes 1 --out ./voices
+comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --reference-text "여기서 기다려." --submit-only
+```
+
+- Defaults are Korean (`ko`), `--voice any`, five takes and seed 42. Specify
+  `--language en` for English. Voice and acting directions guide synthesis.
+  A seed alone cannot preserve a speaker across lines or execution modes.
+- Use 1–300 characters including short inline cues, plus up to 500 characters
+  for `--direction`. Spell out numbers and abbreviations as spoken. For long
+  dialogue, split at natural pauses and check the end of each line.
+- When you have permission to reuse a voice, provide a clean 1–15 second
+  WAV and its exact spoken transcript together. The reference is uploaded
+  to the configured gateway. See [formats and retention](docs/protocol.md#speech).
+- After fetch, read `receipt.json → info.takes` and use the listed filenames.
+  Each take includes a 44.1 kHz mono PCM WAV for editing and an Ogg Vorbis
+  copy for playback. Listen for extra noises, pronunciation and timing.
+  Warnings indicate technical issues only. The bridge keeps the audio intact.
+- With enough free VRAM the worker runs on CUDA. On smaller cards it can
+  keep part of the model in system RAM. `info.execution` records the choice.
+  Both paths respect the operator's existing GPU selection.
+
 ## Compare results locally
 
 The optional gallery is a read-only Korean-language web viewer. It opens one folder of fetched results on the computer running the command. It never connects to the gateway or asks for a GPU.
@@ -428,6 +471,7 @@ comfy-bridge gallery --root ./assets
 Open the loopback URL in the JSON response. Use `--listen-port 0` to request a free port. The server stays in the foreground until Ctrl+C. The one-time setup fetches Three.js 0.180.0 from npm and verifies its pinned SHA-512. You can use `gallery --archive PATH_TO_TGZ` for an offline installation. The renderer, scripts, and model files stay local during viewing.
 
 - Use the task filters to find a run. Select two models to rotate and zoom them together. Compare motion at the same elapsed time, or jump to the first clip, the generated middle and the last clip. Playback uses SOMA joint data from the job.
+- For a speech job, select a seed to play the take and see its duration, synthesis time, warnings and matching downloads. The initial button is the first take in the batch.
 - A run shows input thumbnails when supplied, its model, time, counts, example command, and original downloads. Mesh jobs show the requested and applied materials and any fallback reason recorded by the worker. Example paths are placeholders. The receipt records the actual options. Refresh after fetching additional jobs into the same folder.
 - Each immediate child directory needs a completed `receipt.json` and all files listed in it. Incomplete jobs are skipped. Only listed artifacts, their receipts, and optional gallery annotations are routed. Each artifact is verified against its receipt again on read.
 - Keep the folder private. The viewer accepts requests on IPv4 loopback only. Other programs on that computer can access the visible results. It has no upload, execution, or deletion endpoint.

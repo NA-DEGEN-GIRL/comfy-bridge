@@ -1,5 +1,56 @@
 # Protocol and recovery
 
+## Speech
+
+CLI 1.14.0 adds [`Comfy3D_speech`](../workflows/3d/speech.json).
+The required STRING is `text` (1–300 characters with spoken words).
+Optional fields are `direction` (up to 500 characters), `language` (`ko`
+or `en`), `voice` (`any`, `male`, `female`), `takes` (1–10), and `seed`
+(0–2147483647). Omission gives an empty direction, Korean, any voice,
+five takes and seed 42. Take index `i` starts at 1 and uses
+`(seed + i - 1) % 2147483648`. The client submits once per line.
+
+For [reference conditioning](../workflows/3d/speech-reference.json),
+`reference` is an uploaded WAV basename. Pair it with `reference_text`
+(1–300 characters of transcript). Both fields must be advertised as STRING
+before uploading a voice sample. Accept RIFF WAVE integer PCM, including
+extensible PCM, 1 or 2 channels, 16/24/32 bits, 16000–48000 Hz,
+1–15 seconds and up to 8 MiB. The bridge uses only the configured host.
+Treat the upload, prompt history, line, directions and receipt as private.
+The original input and prompt history may remain on that host. The worker
+cleans its temporary reference and embeddings on normal exit, failure or
+cancellation. It publishes the reference hash, never the embedding.
+
+`info.takes` lists all outputs in seed order. A take includes its 1-based
+`index`, `seed`, `wav`, `ogg`, duration `seconds`, `generation_seconds`,
+`finish_reason`, normalized absolute `peak`, estimated `lead_in_seconds`
+and `tail_seconds`, and `warnings`. Each filename must resolve to a verified
+entry under `files`. Outputs are 44.1 kHz mono WAV (16-bit PCM) and Ogg
+Vorbis. Flags `long_lead_in` and `long_tail` indicate at least one second
+of low levels near an edge. `peak_at_full_scale`, `near_silent`,
+`generation_limit` and `check_ending` call for review. These checks do not
+verify the words, detect all background noise or trim the take.
+
+`info.session_seconds` includes model startup and generation for the whole
+batch. Per-take generation times exclude shared startup. Use `finished -
+started` for worker time including encoding, and `finished - submitted`
+when including the gateway queue. Measure the CLI separately for connection,
+wake-up, uploads and downloads. `info.execution` is `cuda` (at least 48 GiB
+free VRAM) or `hybrid` (at least 28 GiB free, 20 expert layers on CPU).
+Both require 64 GiB available system RAM in this deployment. The pool prefers
+an idle card that fits the full model. It excludes concurrent bridge jobs on
+that card during synthesis. Same-seed output can vary across execution modes.
+
+The [worker patch](speech.patch) is for an existing compatible Linux gateway.
+Review it against the deployed version before use. The worker expects FFmpeg
+with libvorbis, CUDA, and an audio.cpp build with the ZONOS3-Small family,
+request sequences and CPU expert offload. Put `audiocpp_cli`, its CUDA runtime
+libraries under `lib/`, `model_specs/zonos3_small.json`, `revision.txt`
+and `weights.sha256` under `vendor/zonos3-small/`. The manifest records the
+four installed files in the configured weights root under `zonos3-small/`,
+namely `backbone-q4_0.gguf`, `refcomp.gguf`, `wave-encoder.gguf` and
+`zac.gguf`. Verify these at installation. No model or runtime is bundled.
+
 ## Multiview inputs
 
 Since CLI 1.8.0, `multiview` resolves an omitted `--engine` to `trellis`.

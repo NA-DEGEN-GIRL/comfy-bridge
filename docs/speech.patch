@@ -1,0 +1,454 @@
+Local speech support for an existing Comfy3D gateway (base workflow 20261227.1)
+
+Read docs/protocol.md for the host prerequisites. From a staging copy of the
+gateway, run git apply --check followed by git apply with this patch. Run
+python check_speech.py in the gateway environment to test without a GPU.
+The standalone client installer never modifies a gateway.
+
+--- a/backend.py
++++ b/backend.py
+@@ -29,5 +29,5 @@
+ WORK = DATA / "jobs"
+ POLICY_NAMES = {"trellis": "trellis", "kimodo": "kimodo", "rig": "local_rig", "segment": "local_parts"}
+-KINDS = ("trellis", "multiview", "kimodo", "gemx", "transition", "rig", "views", "segment")
++KINDS = ("trellis", "multiview", "kimodo", "gemx", "transition", "rig", "views", "segment", "speech")
+ FACE_PRESETS = {"preview": 6000, "low": 6000, "medium": 15000,
+                 "high": 30000, "max": 50000, "source": 300000}
+@@ -334,5 +334,7 @@
+                  "ComfyUI/comfy_extras/nodes_ultratex.py",
+                  "rig_v2.py", "weight_transfer.py", "vendor/SkinTokens/src/rig_package/parser/bpy.py",
+-                 "parts_v2.py", "native.py",
++                 "parts_v2.py", "native.py", "speech_worker.py",
++                 "vendor/zonos3-small/revision.txt", "vendor/zonos3-small/model_specs/zonos3_small.json",
++                 "vendor/zonos3-small/weights.sha256",
+                  "gear_shape.py", "shape_glb.py", "shape_parts.py",
+                  "ComfyUI/comfy_extras/nodes_trellis2.py", "ComfyUI/comfy_extras/nodes_mesh_postprocess.py",
+@@ -341,5 +343,5 @@
+         path = ROOT / name
+         h.update((name + "=" + (sha(path) if path.is_file() else "absent") + "\n").encode())
+-    return "comfy3d-20261227.1+" + h.hexdigest()[:16]
++    return "comfy3d-20261230.1+" + h.hexdigest()[:16]
+
+
+@@ -358,4 +360,5 @@
+     if kind not in KINDS:
+         raise ValueError("Unknown action")
++    lane_guard = None
+     task = valid_id(request_id or uuid.uuid4().hex)
+     job = WORK / task
+@@ -382,4 +385,13 @@
+         if os.environ.get("CUDA_VISIBLE_DEVICES") != uid:
+             raise RuntimeError("Active device differs from the allowed GPU. Retry after idle shutdown.")
++        # Manual graphs can bypass pool.assign. Never overlap a voice session
++        # with a second bridge job on the same physical card.
++        if os.environ.get("BRIDGE_WORKER_UUID"):
++            lane_guard = (LOCKS / (uid + ".speech.lock")).open("a")
++            access = fcntl.LOCK_EX if kind == "speech" else fcntl.LOCK_SH
++            try:
++                fcntl.flock(lane_guard, access | fcntl.LOCK_NB)
++            except BlockingIOError:
++                raise RuntimeError("Speech requires an exclusive GPU lane. Retry after the current job.") from None
+         engine = kind
+         if kind=="transition":engine=params.get("engine",kind)
+@@ -440,5 +452,5 @@
+                     warnings.append("GLB size cap required additional UV-aware simplification. Inspect silhouettes and thin structures.")
+                 info.setdefault("warnings", []).extend(warnings)
+-        info["options"]={k:v for k,v in params.items() if k not in ("front","back","left","right","file","parts")}
++        info["options"]={k:v for k,v in params.items() if k not in ("front","back","left","right","file","parts","reference","reference_text")}
+         if kind=="transition" and params.get("engine")=="motionbricks":
+             for unused in ("seconds","prompt","seed"):info["options"].pop(unused,None)
+@@ -495,7 +507,13 @@
+         write(job / "status.json", ticket)
+         raise
++    finally:
++        if lane_guard is not None:
++            lane_guard.close()
+
+
+ def dispatch(kind, job, p, policy, check):
++    if kind == "speech":
++        from speech_worker import generate
++        return generate(job, p, policy, check)
+     import advanced
+     info = {}
+--- a/extension.py
++++ b/extension.py
+@@ -108,4 +108,17 @@
+                   "file":FILE_FIELD,"part":PART},"views":{"part":PART}}
+
++META["speech"] = ("ZONOS3-Small · Local dialogue to WAV and Ogg",
++                  {"text": ("STRING", {"default": "", "multiline": True})})
++EXTRA["speech"] = {
++    "language": (["ko", "en"], {"default": "ko"}),
++    "voice": (["any", "male", "female"], {"default": "any"}),
++    "direction": ("STRING", {"default": "", "multiline": True}),
++    "takes": ("INT", {"default": 5, "min": 1, "max": 10}),
++    "seed": SEED,
++    "reference": FILE_FIELD,
++    "reference_text": ("STRING", {"default": "", "multiline": True}),
++}
++
++
+ def make_node(kind):
+     class Worker:
+--- a/gateway.py
++++ b/gateway.py
+@@ -402,5 +402,5 @@
+     if pending:
+         try:
+-            origin=await pool.assign(pending.stem,session)
++            origin=await pool.assign(pending.stem,session,read(pending)["task"])
+         except (OSError,ValueError,RuntimeError,TimeoutError,aiohttp.ClientError) as exc:
+             print("Worker selection failed:",type(exc).__name__,str(exc)[:140],flush=True)
+--- a/pool.py
++++ b/pool.py
+@@ -9,4 +9,5 @@
+         self.reset()
+     def reset(self):
++        self.speech_ids=set()
+         self.revision=None;self.lanes=[];self.holders={};self.route_lock=asyncio.Lock();self.blocked=False
+     def changed(self):
+@@ -71,7 +72,8 @@
+                 path=ROOT/"runs/jobs"/rid/"status.json"
+                 if (path.exists() and ctl.read(path).get("status") in ('completed','failed')) or (not path.exists() and not (ROOT/'runs/pending'/(rid+'.json')).exists()):
++                    self.speech_ids.discard(rid)
+                     lane['ids'].discard(rid);change=True
+         if change:self.record()
+-    async def assign(self,rid,session):
++    async def assign(self,rid,session,kind=None):
+         async with self.route_lock:
+             if not self.lanes or self.changed():raise BlockingIOError('Applying settings')
+@@ -82,4 +84,9 @@
+                 if l['uid'] in other or (l['proc'] and l['proc'].returncode is not None):return False
+                 if l['boot'] and l['boot'].done() and l['boot'].exception():return False
++                # Reserve the other lane while a speech batch is queued or running.
++                if any(sibling is not l and sibling["uid"] == l["uid"] and sibling["ids"]
++                       and (kind == "speech" or self.speech_ids.intersection(sibling["ids"]))
++                       for sibling in self.lanes):
++                    return False
+                 # A nearly full card may still queue behind the running job.
+                 # Never start a parallel job on the other lane in that case.
+@@ -90,5 +97,15 @@
+             choices=[l for l in self.lanes if eligible(l)]
+             if not choices:raise BlockingIOError("No available GPU")
+-            lane=min(choices,key=lambda l:(len(l['ids']),l['number'],l['port']))
++            if kind == "speech":
++                from speech_worker import HYBRID_MIB, RESIDENT_MIB
++                # Recheck free memory in the worker after waiting in this lane.
++                def priority(lane):
++                    mib = free.get(lane["uid"], 0)
++                    return (mib < HYBRID_MIB and not lane["ids"], len(lane["ids"]),
++                            mib < RESIDENT_MIB, lane["number"], lane["port"])
++                lane = min(choices, key=priority)
++                self.speech_ids.add(rid)
++            else:
++                lane=min(choices,key=lambda l:(len(l['ids']),l['number'],l['port']))
+             lane['ids'].add(rid);self.record()
+             if not lane['proc'] and lane['boot'] is None:
+--- /dev/null
++++ b/speech_worker.py
+@@ -0,0 +1,242 @@
++"""One local ZONOS3-Small Q4 session per line. Return every take, never rank them."""
++
++import array
++import hashlib
++import json
++import math
++import os
++import re
++import struct
++import sys
++import tempfile
++import time
++import unicodedata
++import wave
++from pathlib import Path
++
++from backend import VENDOR, WEIGHTS, input_file, integer, run, sha, write
++from gpu import smi
++
++RUNTIME = VENDOR / "zonos3-small"
++WEIGHT_DIR = WEIGHTS / "zonos3-small"
++REFERENCE_LIMIT = 8 * 1024 * 1024
++RESIDENT_MIB = 48 * 1024
++HYBRID_MIB = 28 * 1024
++SAMPLE_RATE = 44100
++OPTIONS = {"temperature": "0.75", "top_p": "0.69", "top_k": "80",
++           "repetition_penalty": "2.4", "text_normalization": "false"}
++
++
++def phrase(value, name, limit, spoken=False):
++    if not isinstance(value, str) or len(value) > limit or any(
++        unicodedata.category(c) == "Cc" and c not in "\r\n\t" for c in value
++    ) or re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.I):
++        raise ValueError(f"Invalid {name}. Use a single speaker and up to {limit} characters.")
++    if spoken and not re.sub(r"\[[^\[\]]*\]", "", value).strip():
++        raise ValueError(f"Provide spoken words for {name}.")
++    return value.strip()
++
++
++def prepare(p):
++    language = p.get("language", "ko")
++    voice = p.get("voice", "any")
++    if language not in ("ko", "en") or voice not in ("any", "male", "female"):
++        raise ValueError("Use ko or en with any, male or female.")
++    text = phrase(p.get("text"), "text", 300, True)
++    direction = phrase(p.get("direction", ""), "direction", 500)
++    transcript = phrase(p.get("reference_text", ""), "reference_text", 300, bool(p.get("reference")))
++    if bool(p.get("reference")) != bool(transcript):
++        raise ValueError("Supply a reference WAV and its transcript together.")
++    seed = integer(p.get("seed", 42), 0, 2147483647)
++    takes = integer(p.get("takes", 5), 1, 10)
++    role = {"any": "A single adult", "male": "An adult man", "female": "An adult woman"}[voice]
++    lang = {"ko": "native Seoul Korean", "en": "native English"}[language]
++    instruction = " ".join(filter(None, [
++        f"{role} speaking {lang}.", direction,
++        "Clean, dry studio dialogue. One voice only, no music or sound effects."
++    ]))
++    # The codec emits 15 frames/s. Short dialogue uses the tested 12 s budget.
++    chars = len(re.sub(r"\[[^\[\]]*\]", "", text))
++    budget = min(900, max(180, 45 + chars * (5 if language == "ko" else 2)))
++    options = dict(OPTIONS, instruction=instruction, max_tokens=str(budget))
++    batch = [
++        dict(id=f"take-{i+1:02}", language=language, seed=(seed+i) % (2**31),
++             text=text, options=options) for i in range(takes)
++    ]
++    return batch, transcript
++
++
++def reference(src, dst):
++    """Validate the actual upload and strip all metadata before inference."""
++    bad = "Use a complete 1–15 second PCM WAV, 16–48 kHz, mono/stereo, 16/24/32-bit, up to 8 MiB."
++    with src.open("rb") as f:
++        payload = f.read(REFERENCE_LIMIT + 1)
++    if len(payload) > REFERENCE_LIMIT or len(payload) < 12 or struct.unpack_from(
++        "<4sI4s", payload
++    ) != (b"RIFF", len(payload) - 8, b"WAVE"):
++        raise ValueError(bad)
++    offset = 12
++    fmt = samples = None
++    while offset < len(payload):
++        if offset + 8 > len(payload):
++            raise ValueError(bad)
++        chunk, size = struct.unpack_from("<4sI", payload, offset)
++        start = offset + 8
++        end = start + size
++        if end > len(payload):
++            raise ValueError(bad)
++        if chunk == b"fmt ":
++            if fmt is not None or size < 16:
++                raise ValueError(bad)
++            fmt = payload[start:end]
++        if chunk == b"data":
++            if fmt is None or samples is not None:
++                raise ValueError(bad)
++            samples = payload[start:end]
++        offset = end + (size & 1)
++    if samples is None:
++        raise ValueError(bad)
++    tag, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", fmt)
++    if tag == 65534:
++        if len(fmt) < 40 or fmt[24:40] != bytes.fromhex("0100000000001000800000aa00389b71"):
++            raise ValueError(bad)
++        extra, valid = struct.unpack_from("<HH", fmt, 16)
++        if not 22 <= extra <= len(fmt)-18 or valid not in (0, bits):
++            raise ValueError(bad)
++    elif tag != 1:
++        raise ValueError(bad)
++    if (channels not in (1, 2) or bits not in (16, 24, 32) or not 16000 <= rate <= 48000
++            or align != channels * (bits // 8) or byte_rate != rate * align
++            or len(samples) % align or not byte_rate <= len(samples) <= 15 * byte_rate):
++        raise ValueError(bad)
++    with wave.open(str(dst), "wb") as wav:
++        wav.setparams((channels, bits // 8, rate, 0, "NONE", ""))
++        wav.writeframes(samples)
++    return hashlib.sha256(payload).hexdigest()
++
++
++def mode():
++    available = next(int(line.split()[1]) for line in Path("/proc/meminfo").read_text().splitlines()
++                     if line.startswith("MemAvailable:"))
++    if available < 64 * 1024**2:
++        raise RuntimeError("Speech needs at least 64 GiB of available host RAM. Retry when free.")
++    free = int(dict(smi("gpu=uuid,memory.free")).get(os.environ["CUDA_VISIBLE_DEVICES"], 0))
++    if free < HYBRID_MIB:
++        raise RuntimeError("Speech needs at least 28 GiB free on a selected GPU. Check GPU settings.")
++    return 0 if free >= RESIDENT_MIB else 20
++
++
++def stats(log):
++    result = {}
++    key = None
++    for line in log.read_text(errors="replace").splitlines():
++        if re.fullmatch(r"request_id=take-\d\d", line):
++            key = line.partition("=")[2]
++        elif key and line.startswith("custom_schema_output="):
++            record = json.loads(line.partition("=")[2])
++            if record["schema"] != "zonos3_small_generation_v1" or key in result:
++                raise RuntimeError("Unexpected local speech metrics.")
++            result[key] = record["data"]
++            key = None
++    return result
++
++
++def analyze(wav, metrics):
++    with wave.open(str(wav), "rb") as f:
++        count = f.getnframes()
++        if (f.getframerate(), f.getnchannels(), f.getsampwidth()) != (SAMPLE_RATE, 1, 2) or not (
++            0 < count <= 65 * SAMPLE_RATE
++        ):
++            raise RuntimeError("Unexpected voice clip format or duration.")
++        samples = array.array("h", f.readframes(count))
++    if sys.byteorder != "little":
++        samples.byteswap()
++    if len(samples) != count:
++        raise RuntimeError("Incomplete speech WAV.")
++    warnings = []
++    if metrics["finish_reason"] != "stop":
++        warnings.append("generation_limit" if metrics["finish_reason"] == "length" else "check_ending")
++    peak = max(abs(min(samples)), abs(max(samples)))
++    if peak >= 32767:
++        warnings.append("peak_at_full_scale")
++    if peak < 328:
++        warnings.append("near_silent")
++    # Measure quiet edges only. Pauses may be intentional. Leave the samples intact.
++    threshold = max(180, peak * 0.035)
++    block = SAMPLE_RATE // 50
++    spans = []
++    for i in range(0, count, block):
++        part = samples[i:i+block]
++        if max(max(part), -min(part)) >= threshold:
++            spans.append(i)
++    start = (spans[0] if spans else count) / SAMPLE_RATE
++    tail = max(0, count - spans[-1] - block) / SAMPLE_RATE if spans else 0
++    if start >= 1.0:
++        warnings.append("long_lead_in")
++    if tail >= 1.0:
++        warnings.append("long_tail")
++    generation = float(metrics["wall_ms"]) / 1000
++    if not math.isfinite(generation) or generation <= 0:
++        raise RuntimeError("Invalid local speech timing.")
++    return dict(seconds=round(count / SAMPLE_RATE, 4), generation_seconds=round(generation, 4),
++                lead_in_seconds=round(start, 3), tail_seconds=round(tail, 3),
++                finish_reason=metrics["finish_reason"], peak=round(peak/32768, 5), warnings=warnings)
++
++
++def generate(job, p, policy, check):
++    batch, transcript = prepare(p)
++    cpu_layers = mode()
++    threads = min(8, policy["threads"], len(os.sched_getaffinity(0)))
++    env = dict(os.environ, OMP_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS=str(min(threads, 2)),
++               LD_LIBRARY_PATH=str(RUNTIME / "lib"))
++    info = dict(engine="zonos3_small", model="ZONOS3-Small", quantization="Q4_0",
++                runtime_revision=(RUNTIME / "revision.txt").read_text().strip(),
++                weights_manifest_sha256=sha(RUNTIME / "weights.sha256"),
++                execution="hybrid" if cpu_layers else "cuda", cpu_expert_layers=cpu_layers,
++                language=batch[0]["language"], voice=p.get("voice", "any"), text=batch[0]["text"],
++                direction=p.get("direction", ""), sampling=batch[0]["options"], reference_used=bool(transcript),
++                sample_rate_hz=SAMPLE_RATE, channels=1, takes=[])
++    files = []
++    # Keep reference latents and any CLI scratch files out of published artifacts.
++    with tempfile.TemporaryDirectory(dir=job) as tmp:
++        work = Path(tmp)
++        if transcript:
++            ref = work / "ref.wav"
++            info["reference_sha256"] = reference(input_file(p["reference"], {".wav"}), ref)
++            for row in batch:
++                row.update(voice_ref=str(ref), reference_text=transcript)
++        manifest = write(work / "batch.json", batch)
++        cmd = [RUNTIME/"audiocpp_cli", "--task", "tts", "--family", "zonos3_small",
++               "--model", WEIGHT_DIR/"backbone-q4_0.gguf",
++               "--model-spec-override", RUNTIME/"model_specs/zonos3_small.json",
++               "--backend", "cuda", "--threads", threads, "--request-sequence", manifest,
++               "--out-dir", work/"render", "--metrics", "--log"]
++        if cpu_layers:
++            cmd.extend(["--moe-cpu-expert-layers", cpu_layers])
++        start = time.monotonic()
++        run(cmd, job, check, env=env, limit=1200)
++        info["session_seconds"] = round(time.monotonic() - start, 3)
++        metrics = stats(job / "worker.log")
++        if set(metrics) != {r["id"] for r in batch}:
++            raise RuntimeError("The model did not finish all requested takes.")
++        encode = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n"]
++        for index, row in enumerate(batch, 1):
++            check()
++            key = row["id"]
++            src = work / "render" / (key + ".wav")
++            wav, ogg = job / (key + ".wav"), job / (key + ".ogg")
++            if src.is_symlink() or not src.is_file():
++                raise RuntimeError("Missing generated WAV.")
++            take = analyze(src, metrics[key])
++            src.replace(wav)
++            encode.extend(["-i", wav])
++            files.extend([wav, ogg])
++            info["takes"].append(dict(index=index, seed=row["seed"], wav=wav.name, ogg=ogg.name, **take))
++        for i, ogg in enumerate(files[1::2]):
++            encode.extend(["-map", f"{i}:a:0", "-map_metadata", "-1", "-c:a", "libvorbis", "-q:a", 6, ogg])
++        run(encode, job, check, limit=90)
++        for ogg in files[1::2]:
++            with ogg.open("rb") as f:
++                if f.read(4) != b"OggS":
++                    raise RuntimeError("Invalid Ogg output.")
++    return files, info
+--- /dev/null
++++ b/check_speech.py
+@@ -0,0 +1,59 @@
++import asyncio,os,tempfile,unittest,wave
++from unittest.mock import patch
++from pathlib import Path
++import backend, pool, poolctl
++import speech_worker as s
++D=Path(__file__).resolve().parent
++
++class ServerTests(unittest.TestCase):
++ def test_bad_params(self):
++    valid = {"text":"[laughs] 오늘은 내가 쏜다!"}
++    self.assertEqual([r['seed'] for r in s.prepare(valid)[0]],[42,43,44,45,46])
++    self.assertEqual([r['seed'] for r in s.prepare(dict(valid,seed=2147483647,takes=2))[0]],[2147483647,0])
++    for p in [dict(text=""),dict(text='[gasps]'),dict(takes=True),dict(seed=-1),dict(reference='x'),
++              dict(reference_text="x"),dict(direction="[speaker:2]"),dict(text="[Speaker1] x"),
++              dict(text="[speaker_2]x"),dict(text="x"*301),dict(language="fr"),dict(takes=11)]:
++        with self.assertRaises(ValueError): s.prepare({**valid,**p})
++ def test_voice(self):
++    with tempfile.TemporaryDirectory() as tmp:
++        wav=Path(tmp)/'a.wav'; dst=Path(tmp)/'b.wav'
++        for rate,c,bits,sec,ok in [(16000,2,2,1,True),(16000,1,3,2,True),(48000,2,4,15,True),
++                                (16000,1,2,16,False),(8000,1,2,3,False),(24000,3,2,3,False)]:
++            with wave.open(str(wav),'wb') as w:
++                w.setparams((c,bits,rate,0,'NONE',''));w.writeframes(bytes(c*bits*rate*sec))
++            if ok:self.assertEqual(s.reference(wav,dst), s.sha(wav))
++            else:
++                with self.assertRaises(ValueError): s.reference(wav,dst)
++        wav.write_bytes(b'not a wav')
++        with self.assertRaises(ValueError): s.reference(wav,dst)
++ def test_audio_flags(self):
++    with tempfile.TemporaryDirectory() as tmp:
++        wav=Path(tmp)/'out.wav'
++        with wave.open(str(wav),'wb') as w:
++            w.setparams((1,2,44100,0,'NONE',''));w.writeframes(bytes(90000)+b'\xff\x7f'*500+bytes(120000))
++        row=s.analyze(wav,dict(wall_ms=10,finish_reason='length'))
++        self.assertEqual(set(row['warnings']),{'long_lead_in','long_tail','generation_limit','peak_at_full_scale'})
++ def test_mode(self):
++    for free,layers in [(49152,0),(28672,20),(41000,20),(28671,None)]:
++        with patch.dict(os.environ,CUDA_VISIBLE_DEVICES='test'),patch.object(s,'smi',return_value=[['test',free]]),patch.object(Path,'read_text',return_value='MemAvailable: 99999999 kB'):
++            if layers is not None: self.assertEqual(s.mode(),layers)
++            else:
++                with self.assertRaises(RuntimeError):s.mode()
++ def test_pool(self):
++    async def go():
++        q=pool.Pool()
++        q.lanes=[dict(uid=uid,port=port,number=1+(port==3),proc=type('Ready',(),dict(returncode=None))(),boot=None,ids=set()) for uid,port in [('A',1),('B',2),('B',3)]]
++        q.record=lambda:None;q.tidy=lambda:None
++        self.assertTrue((await q.assign('sp',None,'speech')).endswith(':2'))
++        self.assertTrue((await q.assign('m',None,'rig')).endswith(':1'))
++        self.assertTrue((await q.assign('next',None,'speech')).endswith(':2'))
++        self.assertEqual(q.lanes[-1]['ids'],set())
++        q.speech_ids.clear()
++        self.assertTrue((await q.assign('mesh2',None,'trellis')).endswith(':3'))
++    with patch.object(poolctl,'activity',return_value=(set(),set())),patch.object(poolctl,'smi',return_value=[['A',31000],['B',90000]]):
++        asyncio.run(go())
++ def test_legacy_worker(self):
++    assert "speech" in backend.KINDS and 'trellis' in backend.KINDS
++    for f in ['backend.py','gateway.py','extension.py','speech_worker.py','pool.py']:
++        compile((D/f).read_text(),f,'exec')
++if __name__=="__main__": unittest.main(verbosity=2)

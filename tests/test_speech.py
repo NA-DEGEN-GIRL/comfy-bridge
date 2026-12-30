@@ -1,0 +1,149 @@
+"""Speech command discovery and validation without a gateway or model."""
+
+import contextlib
+import io
+import json
+import shlex
+import struct
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import patch
+
+from comfy_bridge.__main__ import main, parser
+from comfy_bridge.jobs import preflight
+from comfy_bridge.workflows import catalog
+
+GRAPHS = Path(__file__).resolve().parents[1] / "workflows" / "3d"
+
+
+def pcm(*, channels=1, width=2, rate=16000, frames=None):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as clip:
+        clip.setparams((channels, width, rate, 0, "NONE", ""))
+        clip.writeframes(bytes((frames if frames is not None else rate) * channels * width))
+    return buf.getvalue()
+
+
+class SpeechTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "clip.wav"
+        self.path.write_bytes(pcm())
+        self.ref = ["--reference", str(self.path), "--reference-text", "오랜만이야."]
+        self.parser = parser()
+
+    def check(self, *args):
+        return preflight(self.parser.parse_args(["speech", *args]))
+
+    def invalid(self, *args):
+        out = io.StringIO()
+        with patch("comfy_bridge.__main__.connect") as connect, contextlib.redirect_stdout(out):
+            code = main(["speech", *args, "--transport", "direct"])
+        self.assertEqual(code, 2, out.getvalue())
+        connect.assert_not_called()
+        result = json.loads(out.getvalue())
+        self.assertEqual(result["data"], {"submitted": False})
+        self.assertIn(result["error"]["code"], ("USAGE", "INVALID_INPUT"))
+
+    def test_catalog_help_and_api_examples(self):
+        spec = catalog()["tasks"]["speech"]
+        self.assertEqual(spec["model"], "ZONOS3-Small")
+        self.assertEqual(spec["node"], "Comfy3D_speech")
+        inputs = spec["inputs"]
+        self.assertEqual([key for key, field in inputs.items() if field["required"]], ["text"])
+        self.assertTrue(inputs["text"]["positional"])
+        self.assertEqual(inputs["reference_text"]["cli"], "--reference-text")
+        self.assertEqual(inputs["reference"]["extensions"], [".wav"])
+        self.assertEqual(inputs["language"]["choices"], ["ko", "en"])
+        self.assertEqual(inputs["voice"]["choices"], ["female", "male", "any"])
+        limits = spec["constraints"]
+        self.assertEqual(limits["requires_together"], ["reference", "reference_text"])
+        self.assertEqual(limits["take_seed_modulus"], 2**31)
+        self.assertEqual(limits["hybrid_free_vram_gib"], 28)
+        self.assertEqual(limits["resident_cuda_free_vram_gib"], 48)
+        self.assertEqual(limits["formats_per_take"], ["wav", "ogg"])
+        self.assertEqual(limits["receipt"], "info.takes")
+        self.assertFalse(limits["automatic_selection"])
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            self.parser.parse_args(["speech", "--help"])
+        self.assertIn("info.takes", out.getvalue())
+        for example in spec["examples"].values():
+            self.assertIn(example, out.getvalue())
+            command, task, *args = shlex.split(example)
+            self.assertEqual((command, task), ("comfy-bridge", "speech"))
+            if "--reference" in args:
+                args[args.index("--reference") + 1] = str(self.path)
+            self.check(*args)
+        self.assertIn("workflows/3d/speech-reference.json", catalog()["examples_only"])
+        graph = json.loads((GRAPHS / "speech-reference.json").read_text(encoding="utf-8"))["1"]
+        params, uploads, deps = self.check("다시 만났네.", *self.ref)
+        self.assertEqual(deps, {})
+        self.assertEqual(uploads, {"reference": self.path})
+        self.assertEqual(graph["class_type"], spec["node"])
+        self.assertEqual(graph["inputs"], dict(params, reference=self.path.name, request_id=""))
+
+    def test_limits_and_whitespace(self):
+        text = "[laughs]\n\t" + "가" * 290
+        self.assertEqual(len(text), 300)
+        for seed, takes in [(0, 1), (2**31 - 1, 10)]:
+            params, uploads, deps = self.check(
+                text, "--direction", "a" * 500, "--voice", "male",
+                "--seed", str(seed), "--takes", str(takes),
+            )
+            self.assertEqual((params["text"], params["seed"], params["takes"]), (text, seed, takes))
+            self.assertNotIn("reference", params)
+            self.assertNotIn("reference_text", params)
+            self.assertEqual((uploads, deps), ({}, {}))
+        self.check("가", *self.ref[:-1], "나" * 300)
+        self.check("[laughs] Wait. [pause:0.5s] Go!", "--language", "en")
+
+    def test_invalid_arguments_never_connect(self):
+        for args in [
+            [], [""], [" \t\n"], ["[laughs] [pause:0.5s]"], ["가" * 301],
+            ["x\x00y"], ["x\x7fy"], ["x\x85y"], ["x", "--direction", "a\x1bb"],
+            ["[speaker:1] x"], ["x [ BackChannel:1]"], ["x<|audio|>"],
+            ["[Speaker1] x"], ["[SPEAKER_2] y"], ["[backchannel_1] z"],
+            ["x", "--direction", "[speaker] now"], ["x", *self.ref[:-1], "a <|tag|>"],
+            ["x", "--direction", "a" * 501], ["x", "--takes", "0"], ["x", "--takes", "11"],
+            ["x", "--takes", "1.5"], ["x", "--seed", "-1"], ["x", "--seed", str(2**31)],
+            ["x", "--voice", "other"], ["x", "--language", "fr"], ["x", *self.ref[:2]],
+            ["x", *self.ref[2:]], ["x", "--reference", "", *self.ref[2:]],
+            ["x", "--reference", str(self.path.with_suffix(".mp3")), *self.ref[2:]],
+            ["x", "--reference", str(self.path.with_name("missing.wav")), *self.ref[2:]],
+            *[["x", *self.ref[:-1], value] for value in ("", " ", "[laughs]", "x\x0b", "가" * 301)],
+        ]:
+            with self.subTest(args=args):
+                self.invalid(*args)
+
+    def test_pcm_bounds_metadata_and_extensible(self):
+        raw = pcm()
+        # PCM subtype in a WAVEFORMATEXTENSIBLE fmt chunk.
+        ext = struct.pack("<HHI", 22, 16, 4) + bytes.fromhex("0100000000001000800000aa00389b71")
+        extended = raw[:16] + struct.pack("<IH", 40, 0xFFFE) + raw[22:36] + ext + raw[36:]
+        for clip in (
+            raw, pcm(width=3, rate=44100), pcm(channels=2, width=4, rate=48000, frames=15 * 48000),
+            raw[:36] + b"JUNK\x03\0\0\0abc\0" + raw[36:], extended,
+        ):
+            self.path.write_bytes(clip[:4] + struct.pack("<I", len(clip) - 8) + clip[8:])
+            self.assertEqual(self.check("안녕", *self.ref)[1], {"reference": self.path})
+
+    def test_invalid_wavs_never_connect(self):
+        raw = pcm()
+        for label, data in {
+            "empty": b"", "short": b"RIFF", "wrong type": b"OggS" + raw[4:],
+            "truncated": raw[:-2], "truncated data chunk": raw[:40] + struct.pack("<I", 64000) + raw[44:],
+            "float": raw[:20] + b"\x03\x00" + raw[22:], "8 bit": pcm(width=1),
+            "12 bit": raw[:34] + b"\x0c\x00" + raw[36:], "surround": pcm(channels=3),
+            "low rate": pcm(rate=15999), "high rate": pcm(rate=48001),
+            "too short": pcm(frames=15999), "too long": pcm(frames=15 * 16000 + 1),
+            "bad block size": raw[:32] + b"\x00\x00" + raw[34:],
+            "too large": raw + bytes(8 * 1024**2),
+        }.items():
+            with self.subTest(case=label):
+                self.path.write_bytes(data)
+                self.invalid("안녕", *self.ref)

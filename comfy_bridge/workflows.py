@@ -4,12 +4,21 @@ import argparse
 import json
 import math
 import re
+import struct
 import textwrap
 from pathlib import Path
 
 from . import JOB_ID, BridgeError, check_id
 
 SEED = {"type": "int", "min": 0, "max": 2147483647, "default": 42}
+SPEECH_REFERENCE = {
+    "encoding": "integer PCM WAV",
+    "channels": [1, 2],
+    "bits_per_sample": [16, 24, 32],
+    "sample_rate_hz": {"min": 16000, "max": 48000},
+    "seconds": {"min": 1, "max": 15},
+    "max_bytes": 8 * 1024**2,
+}
 GLB = {
     "type": "source",
     "extensions": [".glb"],
@@ -356,6 +365,71 @@ TASKS = {
             "MotionBricks selects duration. Kimodo accepts prompt, seed and 0.4 to 6 seconds (0 means 1).",
         ],
     },
+    "speech": {
+        "model": "ZONOS3-Small",
+        "output": "WAV and OGG for each dialogue take",
+        "examples": {
+            "korean": 'comfy-bridge speech "[whispers] 조용히 따라와." --direction "긴장한 목소리로" --submit-only',
+            "english": 'comfy-bridge speech "We made it!" --language en --voice female --takes 3 --seed 17 --submit-only',
+            "reference": 'comfy-bridge speech "다시 만났네." --reference clip.wav --reference-text "오랜만이야." --submit-only',
+        },
+        "inputs": {
+            "text": {
+                "type": "text", "min_chars": 1, "max_chars": 300,
+                "help": "Dialogue to speak, 1 to 300 characters including any short [tags].",
+            },
+            "direction": {
+                "type": "text", "max_chars": 500, "default": "",
+                "help": "Describe the voice and delivery in up to 500 characters.",
+            },
+            "language": {"type": "text", "choices": ["ko", "en"], "default": "ko"},
+            "voice": {"type": "text", "choices": ["female", "male", "any"], "default": "any"},
+            "takes": {
+                "type": "int", "min": 1, "max": 10, "default": 5,
+                "help": "Number of takes in this job.",
+            },
+            "seed": SEED,
+            "reference": {
+                "type": "source", "extensions": [".wav"], "default": None,
+                "help": "Supply the transcript with --reference-text. Voice sample format",
+            },
+            "reference_text": {
+                "type": "text", "min_chars": 1, "max_chars": 300, "default": None,
+                "help": "Exact words in --reference, 1 to 300 characters.",
+            },
+        },
+        "constraints": {
+            "speakers": 1,
+            "hybrid_free_vram_gib": 28,
+            "resident_cuda_free_vram_gib": 48,
+            "minimum_available_host_ram_gib": 64,
+            "requires_together": ["reference", "reference_text"],
+            "reference": SPEECH_REFERENCE,
+            "take_seed_step": 1,
+            "take_seed_modulus": SEED["max"] + 1,
+            "formats_per_take": ["wav", "ogg"],
+            "receipt": "info.takes",
+            "take_fields": ["index", "seed", "wav", "ogg", "seconds", "generation_seconds", "warnings",
+                            "lead_in_seconds", "tail_seconds", "peak", "finish_reason"],
+            "sample_rate_hz": 44100,
+            "channels": 1,
+            "warning_codes": ["long_lead_in", "long_tail", "near_silent", "peak_at_full_scale",
+                              "generation_limit", "check_ending"],
+            "automatic_selection": False,
+        },
+        "rules": [
+            "Use one speaker. Include spoken words and put acting instructions in --direction or short [tags]. "
+            "Omit speaker, backchannel and <|...|> control tokens.",
+            "The worker selects the mode automatically. Hybrid CPU/GPU requires 28 GiB free VRAM. "
+            "Resident CUDA is preferred with at least 48 GiB free. Both need 64 GiB available host RAM. "
+            "The same seed can sound different across execution modes.",
+            "Supply both reference flags or omit both. Use a voice you have permission to use. "
+            "The clip must be a 1-15 second integer PCM WAV, mono or stereo, "
+            "16/24/32-bit, 16000-48000 Hz, up to 8 MiB.",
+            "Submit once for all takes. Seeds start at --seed, increment by one and wrap to 0 after 2147483647. "
+            "Read info.takes in the receipt and review each WAV or OGG. No take is selected automatically.",
+        ],
+    },
     "kimodo": {
         "model": "Kimodo",
         "output": "motion BVH, NPZ and JSON",
@@ -509,7 +583,10 @@ def catalog():
             "--out": "local parent directory, default ./comfy-bridge-results",
         },
         "max_upload_bytes": MAX_FILE,
-        "examples_only": ["workflows/3d/trellis-native.json", "workflows/3d/segment-geosam2.json"],
+        "examples_only": [
+            "workflows/3d/trellis-native.json", "workflows/3d/segment-geosam2.json",
+            "workflows/3d/speech-reference.json",
+        ],
     }
 
 
@@ -579,7 +656,7 @@ def add_inputs(parser, task):
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
-    if task in ("trellis", "multiview", "gemx", "segment"):
+    if task in ("trellis", "multiview", "gemx", "segment", "speech"):
         # Keep the example copyable even when argparse would split --submit-only.
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         examples = TASKS[task]["examples"]
@@ -600,6 +677,8 @@ def add_inputs(parser, task):
         )
     elif task == "gemx":
         parser.description = "Extract motion from a single-person video with GEM-X\n" + examples["video"]
+    elif task == "speech":
+        parser.description = "Generate dialogue takes with ZONOS3-Small\n" + "\n".join(examples.values())
     elif task == "segment":
         parser.description = (
             "Automatic CPU shape segmentation (default)\n" + examples["cpu_shape"]
@@ -667,6 +746,18 @@ def check_shape_support(node):
                 "NODE_INCOMPATIBLE",
                 "Update the worker to run automatic CPU shape segmentation. "
                 "This segment node does not advertise the " + key + " input.",
+                field=key,
+                exit_code=3,
+            )
+
+
+def check_reference_support(node):
+    """Do not upload a voice sample unless the worker accepts the pair."""
+    for key in ("reference", "reference_text"):
+        if _node_input(node, key)[0] != "STRING":
+            raise BridgeError(
+                "NODE_INCOMPATIBLE",
+                "Update the speech worker to use --reference and --reference-text.",
                 field=key,
                 exit_code=3,
             )
@@ -760,6 +851,72 @@ def check_size_support(node, limit):
         )
 
 
+def check_reference(path):
+    """Check RIFF lengths and integer PCM, including extensible WAV on Python 3.11."""
+    limits = SPEECH_REFERENCE
+
+    def bad_wav():
+        invalid(
+            "Use a complete 1-15 second PCM WAV, mono or stereo, 16/24/32-bit integer, "
+            "16000-48000 Hz and at most 8 MiB.",
+            "reference",
+        )
+
+    if path.stat().st_size > limits["max_bytes"]:
+        bad_wav()
+    with path.open("rb") as stream:
+        data = stream.read(limits["max_bytes"] + 1)
+    if not 12 <= len(data) <= limits["max_bytes"]:
+        bad_wav()
+    riff, size, wave = struct.unpack_from("<4sI4s", data)
+    if riff != b"RIFF" or wave != b"WAVE" or size + 8 != len(data):
+        bad_wav()
+
+    offset = 12
+    fmt = payload = None
+    while offset < len(data):
+        if offset + 8 > len(data):
+            bad_wav()
+        chunk, length = struct.unpack_from("<4sI", data, offset)
+        offset += 8
+        end = offset + length
+        if end > len(data):
+            bad_wav()
+        if chunk == b"fmt ":
+            if fmt is not None or length < 16:
+                bad_wav()
+            fmt = memoryview(data)[offset:end]
+        elif chunk == b"data":
+            if fmt is None or payload is not None:
+                bad_wav()
+            payload = length
+        # RIFF pads odd-length chunks to the next word boundary.
+        offset = end + (length & 1)
+    if payload is None:
+        bad_wav()
+    encoding, channels, rate, byte_rate, align, bits = struct.unpack_from("<HHIIHH", fmt)
+    if encoding == 0xFFFE:  # WAVE_FORMAT_EXTENSIBLE with KSDATAFORMAT_SUBTYPE_PCM
+        pcm = bytes.fromhex("01000000 0000 1000 8000 00aa00389b71")
+        if len(fmt) < 40 or fmt[24:40] != pcm:
+            bad_wav()
+        extra, valid_bits = struct.unpack_from("<HH", fmt, 16)
+        if not 22 <= extra <= len(fmt) - 18 or valid_bits not in (0, bits):
+            bad_wav()
+    elif encoding != 1:
+        bad_wav()
+    hz, seconds = limits["sample_rate_hz"], limits["seconds"]
+    if (
+        channels not in limits["channels"]
+        or bits not in limits["bits_per_sample"]
+        or not hz["min"] <= rate <= hz["max"]
+        or align != channels * (bits // 8)
+        or byte_rate != rate * align
+        or payload % align
+        or not seconds["min"] * byte_rate <= payload <= seconds["max"] * byte_rate
+    ):
+        bad_wav()
+
+
 def parts_file(name):
     path = Path(name)
     try:
@@ -810,6 +967,12 @@ def validate(args):
     params, uploads, dependencies = {}, {}, {}
     preset = {}
     inputs = TASKS[args.cmd]["inputs"]
+    if args.cmd == "speech":
+        if (args.reference is None) != (args.reference_text is None):
+            missing = "reference" if args.reference is None else "reference_text"
+            invalid("Supply --reference and --reference-text together or omit both.", missing)
+        if args.reference == "":
+            invalid("Supply a WAV file for --reference.", "reference")
     if args.cmd == "segment":
         if args.parts is not None:
             if args.part:
@@ -834,6 +997,16 @@ def validate(args):
         preset = constraints["quality_defaults"][args.quality]
     for key, spec in inputs.items():
         value = getattr(args, key)
+        if args.cmd == "speech":
+            if value is None:
+                continue
+            if "max_chars" in spec:
+                if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", value):
+                    invalid(f"{key} contains a control character.", key)
+                if re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.I):
+                    invalid("Omit speaker, backchannel and <|...|> control tokens.", key)
+                if key != "direction" and not re.sub(r"\[[^\[\]]*\]", "", value).strip():
+                    invalid(f"{key} must contain spoken words outside [tags].", key)
         if key in ULTRATEX_INPUTS and value is not None and args.texture != "ultratex":
             invalid(f"--{key.replace('_', '-')} {value} requires --texture ultratex.", key)
         if key == "texture_blend" and args.texture not in MV_TEXTURE_MODES:
@@ -904,6 +1077,8 @@ def validate(args):
                     )
                 if not 0 < upload.stat().st_size <= MAX_FILE:
                     invalid("The input must be nonempty and at most 511 MiB.")
+                if key == "reference":
+                    check_reference(upload)
                 uploads[field] = upload
             continue
         params[key] = value

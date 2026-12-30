@@ -13,6 +13,7 @@ from .transport import NETWORK_ERRORS
 from .workflows import (
     TASKS,
     check_face_support,
+    check_reference_support,
     check_shape_support,
     check_size_support,
     prepare_texture,
@@ -232,6 +233,8 @@ def submit(client, args, inputs, rid):
     node = client.prepare(args.cmd, args.gpu_wait)
     if args.cmd == "segment" and "context_id" not in params:
         check_shape_support(node)
+    if "reference" in uploads:
+        check_reference_support(node)
     if "faces" in params:
         check_face_support(node, params["faces"], params.get("quality"))
     if "max_size_mb" in params:

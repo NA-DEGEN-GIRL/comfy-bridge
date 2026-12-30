@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -170,12 +171,15 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.server.calls, [])
         for task, spec in TASKS.items():
             graph = json.loads(
-                (ROOT / "workflows" / "3d" / (task + ".json")).read_text()
+                (ROOT / "workflows" / "3d" / (task + ".json")).read_text(encoding="utf-8")
             )["1"]
             self.assertEqual(graph["class_type"], "Comfy3D_" + task)
             # The example graphs use the resolved high preset with no size limit.
-            # The default segment example has no GeoSAM2 prompt or view index.
-            omitted = {"view", "parts"} if task == "segment" else {"max_size_mb"}
+            # Optional references, size limits and GeoSAM2 prompts are omitted by default.
+            omitted = {
+                "segment": {"view", "parts"},
+                "speech": {"reference", "reference_text"},
+            }.get(task, {"max_size_mb"})
             expected = {
                 "file" if key == "source" else key
                 for key in spec["inputs"]
@@ -183,10 +187,9 @@ class BridgeTests(unittest.TestCase):
             }
             self.assertEqual(set(graph["inputs"]), expected | {"request_id"})
             for key, item in spec["inputs"].items():
-                if task == "segment" and key in omitted:
-                    continue
-                if key == "max_size_mb":
-                    self.assertIsNone(item["default"])
+                if key in omitted:
+                    if task != "segment":
+                        self.assertIsNone(item["default"])
                     continue
                 if (
                     "default" in item
@@ -1329,6 +1332,82 @@ class BridgeTests(unittest.TestCase):
             self.server.job = dict(receipt(), info={"frames": count, "fps": fps})
             self.call("transition", RID, RID, "--engine", "kimodo", *extra, expected=2)
         self.assertFalse(any(p == "system_stats" for _, p, _ in self.server.calls))
+
+    def test_speech_default_prompt(self):
+        line = "[whispers] 조용히 따라와."
+        job = self.call("speech", line, "--submit-only")["data"]
+        self.assertEqual(job["task"], "speech")
+        self.assertEqual(self.server.prompt, {"1": {
+            "class_type": "Comfy3D_speech",
+            "inputs": {
+                "text": line, "direction": "", "language": "ko", "voice": "any",
+                "takes": 5, "seed": 42, "request_id": job["id"],
+            },
+        }})
+        self.assertFalse(self.server.uploads)
+
+    def test_speech_reference_and_recovery(self):
+        path = self.root / "voice sample.WAV"
+        with wave.open(str(path), "wb") as clip:
+            clip.setparams((1, 2, 16000, 0, "NONE", ""))
+            clip.writeframes(bytes(32000))
+        args = [
+            "speech", "[laughs] We made it!", "--language", "en", "--voice", "female",
+            "--direction", "Surprised", "--takes", "2", "--seed", "2147483647",
+            "--reference", str(path), "--reference-text", "Ready?",
+            "--request-id", RID, "--submit-only",
+        ]
+        # Neither a voice upload nor a prompt is sent to a node missing the transcript field.
+        fields = {"reference": ["STRING"]}
+        self.server.node_info = {"input": {"optional": fields}}
+        failed = self.call(*args, expected=3)
+        self.assertEqual(failed["error"]["code"], "NODE_INCOMPATIBLE")
+        self.assertEqual(failed["error"]["field"], "reference_text")
+        self.assertEqual(failed["data"], {"submitted": False})
+        self.assertFalse(any(m == "POST" for m, _, _ in self.server.calls))
+
+        fields["reference_text"] = ["STRING"]
+        self.server.disconnect = True
+        unknown = self.call(*args, expected=4)
+        self.assertEqual(unknown["error"]["code"], "SUBMISSION_UNKNOWN")
+        self.assertEqual(unknown["data"], {"id": RID})
+        self.assertEqual(unknown["error"]["next_command"], "comfy-bridge status " + RID)
+        attempt = self.invoke("recent")["data"]["attempts"][0]
+        self.assertEqual((attempt["id"], attempt["task"]), (RID, "speech"))
+        self.assertEqual(set(attempt), {"id", "task", "attempted_at"})
+        name, = self.server.uploads
+        self.assertRegex(name, r"^[a-f0-9]{32}\.wav$")
+        self.assertEqual(self.server.uploads[name], path.read_bytes())
+        self.assertEqual(self.server.prompt["1"]["inputs"], {
+            "text": "[laughs] We made it!", "direction": "Surprised", "language": "en",
+            "voice": "female", "takes": 2, "seed": 2147483647, "reference": name,
+            "reference_text": "Ready?", "request_id": RID,
+        })
+
+        takes = [
+            {
+                "index": i, "seed": seed, "wav": f"take-{i:02d}.wav", "ogg": f"take-{i:02d}.ogg",
+                "seconds": 4.2, "generation_seconds": 0.8, "warnings": [],
+            }
+            for i, seed in enumerate((2147483647, 0), 1)
+        ]
+        descriptor = receipt()["files"][0]
+        files = [dict(descriptor, filename=t[k]) for t in takes for k in ("wav", "ogg")]
+        job = dict(receipt(), task="speech", files=files, info={"takes": takes})
+        self.server.job = job
+        called = len(self.server.calls)
+        self.assertEqual(self.call("status", RID)["data"], job)
+        self.assertEqual(self.call(*args, expected=4)["error"]["code"], "JOB_EXISTS")
+        for _ in range(2):
+            fetched = self.call("fetch", RID, "--out", str(self.root))["data"]
+            self.assertEqual(fetched["info"], job["info"])
+            self.assertEqual(fetched["files"], files)
+        for item in files:
+            self.assertEqual((self.root / RID / item["filename"]).read_bytes(), CONTENT)
+        self.assertEqual(json.loads((self.root / RID / "receipt.json").read_bytes()), job)
+        self.assertEqual(sum(p == "view" for _, p, _ in self.server.calls), 4)
+        self.assertFalse(any(wake for _, _, wake in self.server.calls[called:]))
+        self.assertEqual([p for m, p, _ in self.server.calls if m == "POST"], ["upload/image", "prompt"])
 
     def test_gemx_documented_video_defaults(self):
         spec = self.invoke("capabilities")["data"]["tasks"]["gemx"]

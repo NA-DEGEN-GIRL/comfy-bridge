@@ -30,12 +30,17 @@ LIBRARY = {
     "examples/jsm/environments/RoomEnvironment.js",
 }
 UI = ("index.html", "scene.js", "app.js", "style.css")
-MIME = {
+ASSET_MIME = {
     ".glb": "model/gltf-binary",
     ".json": "application/json",
     ".png": "image/png",
     ".webp": "image/webp",
     ".jpg": "image/jpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+}
+MIME = {
+    **ASSET_MIME,
     ".css": "text/css",
     ".js": "text/javascript",
     ".html": "text/html; charset=utf-8",
@@ -221,7 +226,7 @@ class GalleryHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' blob: data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
         if download:
             self.send_header(
@@ -282,10 +287,8 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 stream.close()
                 return self.fail(409)
             stream.seek(0)
-            mime = MIME.get(file.suffix.lower(), "application/octet-stream")
             # A manifest cannot turn a result file into executable code or HTML.
-            if file.suffix.lower() not in (".json", ".png", ".glb", ".webp", ".jpg"):
-                mime = "application/octet-stream"
+            mime = ASSET_MIME.get(file.suffix.lower(), "application/octet-stream")
             self.start(
                 mime,
                 os.fstat(stream.fileno()).st_size,
