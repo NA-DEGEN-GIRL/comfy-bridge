@@ -34,6 +34,13 @@ def check_speech_text(key, value):
 
 
 def check_reference(path):
+    with path.open("rb") as stream:
+        data = stream.read(SPEECH_REFERENCE["max_bytes"] + 1)
+    _pcm_payload(data, min_seconds=SPEECH_REFERENCE["seconds"]["min"])
+    return data
+
+
+def _pcm_payload(data, *, min_seconds):
     """Check RIFF lengths and integer PCM, including extensible WAV on Python 3.11."""
     limits = SPEECH_REFERENCE
 
@@ -44,10 +51,6 @@ def check_reference(path):
             "reference",
         )
 
-    if path.stat().st_size > limits["max_bytes"]:
-        bad_wav()
-    with path.open("rb") as stream:
-        data = stream.read(limits["max_bytes"] + 1)
     if not 12 <= len(data) <= limits["max_bytes"]:
         bad_wav()
     riff, size, wave = struct.unpack_from("<4sI4s", data)
@@ -71,7 +74,7 @@ def check_reference(path):
         elif chunk == b"data":
             if fmt is None or payload is not None:
                 bad_wav()
-            payload = length
+            payload = memoryview(data)[offset:end]
         # RIFF pads odd-length chunks to the next word boundary.
         offset = end + (length & 1)
     if payload is None:
@@ -93,11 +96,11 @@ def check_reference(path):
         or not hz["min"] <= rate <= hz["max"]
         or align != channels * (bits // 8)
         or byte_rate != rate * align
-        or payload % align
-        or not seconds["min"] * byte_rate <= payload <= seconds["max"] * byte_rate
+        or not payload or len(payload) % align
+        or not min_seconds * byte_rate <= len(payload) <= seconds["max"] * byte_rate
     ):
         bad_wav()
-    return data
+    return channels, bits, rate, payload
 
 
 def _manifest(language, transcript, audio):
@@ -116,12 +119,25 @@ def _manifest(language, transcript, audio):
 
 
 def create_profile(args):
+    if args.from_takes is not None:
+        if args.reference_text is not None or args.language is not None:
+            invalid("Omit --reference-text and --language with --from-takes. Both come from the receipts.",
+                    "from_takes")
+        from .voice_takes import assemble
+
+        language, text, audio, details = assemble(args.from_takes)
+        return {**_save_profile(args.folder, language, text, audio), **details}
+    if args.reference_text is None:
+        invalid("Supply the exact transcript with --reference-text.", "reference_text")
     source = Path(args.reference)
     if source.suffix.lower() != ".wav" or not source.is_file():
         invalid("Select an existing .wav file for --reference.", "reference")
-    audio = check_reference(source)
-    fields = _manifest(args.language, args.reference_text, audio)
-    folder = Path(args.folder)
+    return _save_profile(args.folder, args.language or "ko", args.reference_text, check_reference(source))
+
+
+def _save_profile(destination, language, transcript, audio):
+    fields = _manifest(language, transcript, audio)
+    folder = Path(destination)
     try:
         folder.mkdir(mode=0o700, parents=True)
     except FileExistsError:
@@ -146,7 +162,7 @@ def create_profile(args):
         raise
     return {
         "folder": str(folder.absolute()),
-        "language": args.language,
+        "language": language,
         "reference_sha256": fields["reference_sha256"],
         "profile_sha256": fields["profile_sha256"],
     }

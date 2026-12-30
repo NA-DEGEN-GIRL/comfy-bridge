@@ -36,14 +36,22 @@ comfy-bridge speech "Keep moving!" --language en --takes 1 --seed 70 --submit-on
 comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --reference-text "뒤로 물러나! 다리가 무너진다!" --submit-only
 ```
 
-- Defaults are ZONOS3-Small Q4, `ko`, `any`, five takes, seeds 42–46.
-  Try `--takes 1` for a smoke test. Set a new starting seed for fresh options.
-  A job accepts 1–10 takes. Avoid separate jobs per seed.
-- For a new character, describe the voice in `--direction` and audition a few
-  candidates. Skip this step if a permitted reference is already available.
-  Save a clean, complete 1–15 s PCM WAV with the exact words, omitting acting
-  tags. For example, `comfy-bridge voice create ./voices/aria --reference clip.wav --reference-text "여기서 기다려."`.
-  Use `--language en` at creation for English.
+- Defaults are ZONOS3-Small Q4, `ko`, `any`, seed 42 and five takes without
+  a reference. Both `--reference` and `--profile` default to three takes.
+  Set `--takes 1` to `--takes 10` to override. Submit once per line.
+- Use an existing profile or permitted WAV with its exact spoken transcript
+  directly. To keep a supplied recording unchanged, optionally run
+  `comfy-bridge voice create ./voices/aria --reference clip.wav --reference-text "여기서 기다려."`.
+  Use `--language en` at creation for English. A one-off line needs no profile.
+- For a new recurring character, describe the voice in `--direction` on an
+  ordinary line. Choose a neutral take. Generate one strong and one gentle
+  line separately using the same neutral WAV and words for both. Choose one
+  take per line. Keep each WAV next to its fetched `receipt.json`. Check the
+  words, the speaker and any warnings by ear before saving.
+- Run `comfy-bridge voice create ./voices/aria --from-takes NEUTRAL.wav STRONG.wav SOFT.wav`
+  in that order. Aim for 8–13 s total including two 100 ms gaps. Retain the
+  returned `sources`, hashes and warnings in caller state. The command works
+  offline and never chooses takes, cuts audio or replaces an existing folder.
 - Keep the profile directory private and map the character ID to it in caller
   state. Use `comfy-bridge speech "다시 만났네." --profile ./voices/aria --direction "작게 속삭인다." --submit-only`.
   Reuse the original profile across all lines. Avoid chaining generated takes.
@@ -57,7 +65,7 @@ comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --r
   each `wav` and `ogg` under `data.folder`. Read the warnings. Listen before
   choosing a take. Check the exact words, delivery, noise and end of line.
   Return all alternatives when the caller cannot audition them.
-- No external speech provider, automatic reroll, ranking or editing runs here.
+- Speech uses the local worker. There is no automatic reroll or ranking.
   If CUDA and hybrid sound different, compare `info.execution` and retain
   the accepted WAV. Do not switch the user's GPU selection.
   [Reference formats, timing and retention](docs/protocol.md#speech).

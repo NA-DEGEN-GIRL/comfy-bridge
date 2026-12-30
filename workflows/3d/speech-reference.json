@@ -6,7 +6,7 @@
       "direction": "",
       "language": "ko",
       "voice": "any",
-      "takes": 5,
+      "takes": 3,
       "seed": 42,
       "reference": "clip.wav",
       "reference_text": "오랜만이야.",

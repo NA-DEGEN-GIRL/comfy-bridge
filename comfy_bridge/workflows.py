@@ -387,7 +387,7 @@ TASKS = {
             "voice": {"type": "text", "choices": ["female", "male", "any"], "default": "any",
                       "help": "A casting hint. Use --profile to reuse a specific sample."},
             "takes": {
-                "type": "int", "min": 1, "max": 10, "default": 5,
+                "type": "int", "min": 1, "max": 10, "default": 5, "default_with_reference": 3,
                 "help": "Number of takes in this job.",
             },
             "seed": SEED,
@@ -423,6 +423,15 @@ TASKS = {
             "warning_codes": ["long_lead_in", "long_tail", "near_silent", "peak_at_full_scale",
                               "generation_limit", "check_ending"],
             "automatic_selection": False,
+            "recurring_voice": {
+                "new": "Choose one neutral WAV, then request strong and soft lines separately, "
+                       "both using that WAV and its spoken text. Keep all three receipts.",
+                "save": "voice create DIR --from-takes NEUTRAL.wav STRONG.wav SOFT.wav",
+                "target_seconds": [8, 13],
+                "gap_ms": 100,
+                "reuse": "speech TEXT --profile DIR --direction DELIVERY",
+                "supplied": "Use the supplied WAV and transcript or existing profile directly. Skip casting.",
+            },
         },
         "rules": [
             "Use one speaker. Include spoken words and put acting instructions in --direction or short [tags]. "
@@ -434,9 +443,11 @@ TASKS = {
             "The clip must be a 1-15 second integer PCM WAV, mono or stereo, "
             "16/24/32-bit, 16000-48000 Hz, up to 8 MiB.",
             (
-                "For a recurring character, audition takes with --direction, then save a clean take with "
-                "comfy-bridge voice create. Use --profile DIR alone in place of both reference flags. "
-                "The language must match the profile. Verify voice consistency by listening."
+                "For a new recurring character, choose a neutral take. Use it directly as --reference "
+                "for both a strong and a soft line. Save your three selections offline with "
+                "voice create DIR --from-takes NEUTRAL.wav STRONG.wav SOFT.wav. "
+                "For supplied audio skip casting. Use --profile DIR instead of both reference flags. "
+                "For a one-off line no profile is required."
             ),
             "Submit once for all takes. Seeds start at --seed, increment by one and wrap to 0 after 2147483647. "
             "Read info.takes in the receipt and review each WAV or OGG. No take is selected automatically.",
@@ -582,8 +593,9 @@ def catalog():
             "config": "resolved settings, alias redacted",
             "doctor": "passive gateway check",
             "recent": "local submission IDs",
-            "voice": "voice create DIR --reference WAV --reference-text TEXT [--language ko|en] "
-                     "saves a new local profile offline. Use speech TEXT --profile DIR to reuse it.",
+            "voice": "voice create DIR --from-takes NEUTRAL.wav STRONG.wav SOFT.wav or "
+                     "voice create DIR --reference WAV --reference-text TEXT [--language ko|en] "
+                     "saves one profile offline. Use speech TEXT --profile DIR to reuse it.",
             "status": "status ID [--wait SECONDS] returns latest status, including failed or still running",
             "fetch": "fetch ID [--timeout SECONDS] [--out DIR]",
             "gallery": "gallery --root DIR [--listen-port PORT] starts a foreground local viewer. Run gallery --setup once.",
@@ -632,8 +644,8 @@ def add_inputs(parser, task):
             kwargs["default"] = None
         if task == "transition" and name in ("seed", "seconds", "prompt"):
             kwargs["default"] = None
-        if task == "speech" and name == "language":
-            # An omitted language inherits the profile's language, or Korean without a profile.
+        if task == "speech" and name in ("language", "takes"):
+            # Resolve inherited language and the conditional take count after parsing the reference.
             kwargs["default"] = None
         if task == "segment" and name in ("view", "split"):
             # Distinguish explicit --view 0 and --no-split from engine-specific defaults.
@@ -666,6 +678,8 @@ def add_inputs(parser, task):
         if spec.get("default") is not None and not (task == "segment" and name == "split"):
             summary = kwargs.get("help", "")
             default = repr(spec["default"])
+            if "default_with_reference" in spec:
+                default += f" for casting, {spec['default_with_reference']} with --profile or --reference"
             if task == "transition" and name in ("seed", "seconds", "prompt"):
                 default += " for Kimodo only"
             if task in ("trellis", "multiview") and name in ("resolution", "atlas", "faces"):
@@ -930,6 +944,9 @@ def validate(args):
             invalid("Supply --reference and --reference-text together or omit both.", missing)
         if args.reference == "":
             invalid("Supply a WAV file for --reference.", "reference")
+        if args.takes is None:
+            guided = args.profile is not None or args.reference is not None
+            params["takes"] = inputs["takes"]["default_with_reference" if guided else "default"]
     if args.cmd == "segment":
         if args.parts is not None:
             if args.part:
@@ -1029,9 +1046,7 @@ def validate(args):
                     )
                 if not 0 < upload.stat().st_size <= MAX_FILE:
                     invalid("The input must be nonempty and at most 511 MiB.")
-                if key == "reference":
-                    check_reference(upload)
-                uploads[field] = upload
+                uploads[field] = check_reference(upload) if key == "reference" else upload
             continue
         params[key] = value
     if args.cmd == "multiview":

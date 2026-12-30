@@ -72,6 +72,9 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(limits["formats_per_take"], ["wav", "ogg"])
         self.assertEqual(limits["receipt"], "info.takes")
         self.assertFalse(limits["automatic_selection"])
+        self.assertEqual(inputs["takes"]["default_with_reference"], 3)
+        self.assertEqual(limits["recurring_voice"]["target_seconds"], [8, 13])
+        self.assertIn("--from-takes", catalog()["commands"]["voice"])
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
@@ -91,7 +94,7 @@ class SpeechTests(unittest.TestCase):
         graph = json.loads((GRAPHS / "speech-reference.json").read_text(encoding="utf-8"))["1"]
         params, uploads, deps = self.check("다시 만났네.", *self.ref)
         self.assertEqual(deps, {})
-        self.assertEqual(uploads, {"reference": self.path})
+        self.assertEqual(uploads, {"reference": self.path.read_bytes()})
         self.assertEqual(graph["class_type"], spec["node"])
         self.assertEqual(graph["inputs"], dict(params, reference=self.path.name, request_id=""))
 
@@ -106,6 +109,18 @@ class SpeechTests(unittest.TestCase):
         result = json.loads(out.getvalue())
         self.assertEqual(result["ok"], expected == 0)
         return result["data"]
+
+    def test_casting_and_dialogue_defaults_and_overrides(self):
+        self.create(*self.ref)
+        for flags, default in [([], 5), (self.ref, 3), (["--profile", str(self.profile)], 3)]:
+            with self.subTest(flags=flags):
+                self.assertEqual(self.check("Hi!", *flags)[0]["takes"], default)
+                for n in (1, 5, 10):
+                    params, _, _ = self.check("Hi!", *flags, "--takes", str(n))
+                    self.assertEqual(params["takes"], n)
+        _, uploads, _ = self.check("Hi!", *self.ref)
+        self.path.write_bytes(b"replaced")
+        self.assertEqual(uploads["reference"], pcm())
 
     def test_voice_profile_portable_and_verified_snapshot(self):
         saved = self.create(*self.ref)
@@ -226,7 +241,7 @@ class SpeechTests(unittest.TestCase):
             raw[:36] + b"JUNK\x03\0\0\0abc\0" + raw[36:], extended,
         ):
             self.path.write_bytes(clip[:4] + struct.pack("<I", len(clip) - 8) + clip[8:])
-            self.assertEqual(self.check("안녕", *self.ref)[1], {"reference": self.path})
+            self.assertEqual(self.check("안녕", *self.ref)[1], {"reference": self.path.read_bytes()})
 
     def test_invalid_wavs_never_connect(self):
         raw = pcm()

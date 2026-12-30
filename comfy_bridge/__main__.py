@@ -59,16 +59,24 @@ def parser():
     subs = root.add_subparsers(dest="cmd", required=True)
     voice = subs.add_parser("voice", parents=[shared], help="save a reusable local character voice")
     create = voice.add_subparsers(dest="action", required=True).add_parser(
-        "create", parents=[shared], help="copy an authorized WAV and its transcript to a new folder",
-        description="Save a voice reference offline. Use one clean speaker and a voice you have permission to use.",
+        "create", parents=[shared], help="save a supplied WAV or three selected speech takes offline",
+        description="Save one character offline. Use a single speaker you have permission to use. "
+                    "Keep supplied recordings intact. For a new recurring character, choose a neutral "
+                    "take, then generate strong and soft lines separately from that same take. "
+                    "Verify the words before saving. Target 8-13 seconds including two 100 ms gaps.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog='comfy-bridge voice create ./voices/aria --reference take-01.wav --reference-text "안녕."\n'
+        epilog='comfy-bridge voice create ./voices/aria --from-takes neutral/take-02.wav strong/take-01.wav soft/take-03.wav\n'
+               'comfy-bridge voice create ./voices/aria --reference take-01.wav --reference-text "안녕."\n'
                'comfy-bridge speech "다시 만났네." --profile ./voices/aria --submit-only',
     )
     create.add_argument("folder", help="new profile directory for voice.json and reference.wav")
-    create.add_argument("--reference", required=True, help="1-15 second integer PCM WAV up to 8 MiB")
-    create.add_argument("--reference-text", required=True, help="spoken words only, 1 to 300 characters")
-    create.add_argument("--language", choices=LANGUAGES, default="ko", help="profile language (default ko)")
+    source = create.add_mutually_exclusive_group(required=True)
+    source.add_argument("--reference", help="1-15 second integer PCM WAV up to 8 MiB, copied unchanged")
+    source.add_argument("--from-takes", nargs=3, metavar=("NEUTRAL", "STRONG", "SOFT"),
+                        help="three selected speech WAVs, each beside its receipt.json. "
+                             "Language and words come from the receipts. No generation or ranking.")
+    create.add_argument("--reference-text", help="required with --reference, 1 to 300 spoken characters")
+    create.add_argument("--language", choices=LANGUAGES, help="language for --reference (default ko)")
     viewer = subs.add_parser(
         "gallery", parents=[shared], help="read-only, loopback-only results viewer"
     )

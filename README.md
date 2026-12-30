@@ -32,10 +32,10 @@ Input
 │                               → segment VIEWS_ID --parts … → GeoSAM2
 │                                 Add --split for individual part GLBs
 ├─ Spoken line → speech → local ZONOS3-Small Q4
-│  ├─ Cast a new voice → describe it in --direction → audition takes
-│  ├─ Save a selected WAV + transcript → voice create DIR (offline)
-│  ├─ Reuse a character → speech --profile DIR + scene direction
-│  └─ 1–10 takes → WAV + Ogg per seed → caller chooses
+│  ├─ New voice → describe it in --direction → audition 5 takes
+│  ├─ Keep it → use one neutral take for strong and soft lines → save all three
+│  ├─ Supplied WAV + transcript or saved profile → scene direction → 3 takes
+│  └─ Override with --takes 1–10 → WAV + Ogg per seed → caller chooses
 └─ Motion → joint data
    ├─ Video of one person → gemx   → GEM-X
    ├─ Text description    → kimodo → Kimodo
@@ -94,10 +94,11 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 │                → segment VIEWS_ID --parts … → GeoSAM2로 분리
 │                  개별 GLB가 필요하면 --split 추가
 ├─ 대사 한 줄 → speech → 로컬 ZONOS3-Small Q4
-│  ├─ 배역 정하기 → --direction으로 음색을 설명하고 후보를 들어보기
-│  ├─ 선택한 WAV와 실제 발화문 → voice create DIR로 로컬에 저장
-│  ├─ 같은 캐릭터의 다음 대사 → speech --profile DIR에 장면별 연기 지시 추가
-│  └─ 기본 5개 후보 → 시드별 WAV와 OGG 반환 → 호출한 쪽에서 선택
+│  ├─ 새 목소리 → --direction으로 음색 설명 → 후보 5개 중 선택
+│  ├─ 계속 쓸 캐릭터 → 평소 녹음 하나로 강한 연기와 잔잔한 연기를 각각 생성
+│  │                   → 고른 세 녹음을 voice create DIR --from-takes로 한 번에 저장
+│  ├─ 제공한 WAV와 대본 또는 저장한 프로필 → 장면별 연기 지시 → 대사 후보 3개
+│  └─ --takes로 1~10개 지정 가능 → 시드별 WAV와 OGG 반환 → 호출한 쪽에서 선택
 └─ 모션 데이터 만들기
    ├─ 한 사람이 나오는 영상 → gemx → GEM-X로 동작 추출
    ├─ 동작 설명 → kimodo → Kimodo로 동작 생성
@@ -447,8 +448,9 @@ comfy-bridge speech "Stay down!" --language en --voice male --takes 1 --out ./vo
 comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --reference-text "여기서 기다려." --submit-only
 ```
 
-- Defaults are Korean (`ko`), `--voice any`, five takes and seed 42. Specify
-  `--language en` for English. Voice and acting directions guide synthesis.
+- Defaults are Korean (`ko`), `--voice any` and seed 42. Expect five takes
+  without a reference and three with `--reference` or `--profile`.
+  Set `--takes` to any value from 1 to 10. Specify `--language en` for English.
   A seed alone cannot preserve a speaker across lines or execution modes.
 - Use 1–300 characters including short inline cues, plus up to 500 characters
   for `--direction`. Spell out numbers and abbreviations as spoken. For long
@@ -466,27 +468,38 @@ comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --r
 
 ### Reuse a character voice
 
-1. If you already have a permitted recording, skip casting. Otherwise, describe
-   the character's pitch, timbre and speaking style in `--direction`. Generate
-   a few takes of an ordinary line. Choose a clean, complete take by ear.
-2. Save the chosen WAV and exactly what it says with `voice create`. Replace
-   `JOB_ID` and the take number below with the selected result. Leave acting
-   cues out of the transcript.
-3. For every new line, pass the same folder in `--profile`. Vary the scene
-   direction and seed as needed. Listen for voice drift, especially in shouts
-   and whispers. Reusing the reference does not guarantee identical timbre.
+**Already have a voice?** Pass `--profile DIR` or a permitted WAV and its
+spoken words directly to `speech`. To save the WAV unchanged for later, use
+`comfy-bridge voice create ./voices/aria --reference actor.wav --reference-text "여기서 기다려."`.
+For one-off lines, just run `speech` and keep the take you like.
+
+**New recurring character** — follow these steps once. The paths below are
+examples. Substitute the actual job folders and take numbers as you listen.
+
+1. Generate an ordinary line and choose a clean, complete neutral reading.
+2. Use that same WAV and transcript for two separate jobs, one strong and
+   one gentle. Pick a take from each. Verify the spoken words, speaker and
+   endings. Keep each WAV next to its original `receipt.json`.
+3. Save the three selections together in neutral, strong, soft order. Aim for
+   8–13 seconds total including the two 100 ms gaps. The command derives the
+   language and words from the receipts and checks both reference hashes.
+4. Reuse this one profile for each scene. Vary `--direction` and listen for
+   voice drift, especially in shouts and whispers.
 
 ```sh
-comfy-bridge speech "여기서 기다려. 금방 돌아올게." --voice female --direction "밝고 맑은 높은 목소리. 친구에게 편하게 말한다." --out ./takes
-comfy-bridge voice create ./voices/aria --reference ./takes/JOB_ID/take-03.wav --reference-text "여기서 기다려. 금방 돌아올게."
-comfy-bridge speech "들려? 누가 오고 있어." --profile ./voices/aria --direction "아주 작게 속삭인다." --out ./takes
+comfy-bridge speech "배는 해가 지면 떠나요. 그때까지 여기서 잠깐 기다려 주세요." --voice female --direction "따뜻한 중저음으로 승객에게 편안하게 안내한다." --out ./takes
+comfy-bridge speech "멈춰요! 저쪽으로 가면 안 돼요!" --reference ./takes/NEUTRAL_ID/take-02.wav --reference-text "배는 해가 지면 떠나요. 그때까지 여기서 잠깐 기다려 주세요." --direction "급하게 외친다." --out ./takes
+comfy-bridge speech "새벽에는 이 강이 참 고요했어요." --reference ./takes/NEUTRAL_ID/take-02.wav --reference-text "배는 해가 지면 떠나요. 그때까지 여기서 잠깐 기다려 주세요." --direction "나직하게 회상한다." --out ./takes
+comfy-bridge voice create ./voices/yunseul --from-takes ./takes/NEUTRAL_ID/take-02.wav ./takes/STRONG_ID/take-01.wav ./takes/SOFT_ID/take-03.wav
+comfy-bridge speech "줄을 잡아요. 제가 배를 조금 더 가까이 댈게요." --profile ./voices/yunseul --direction "승객을 안심시키듯 또렷하게 말한다." --out ./takes
 ```
 
 Creating the folder is offline and refuses to overwrite an existing path.
 Keep both `voice.json` and `reference.wav` private. Copy the complete folder
 to reuse it on another client. `speech` checks both files and sends the
 reference and transcript to the configured gateway. It inherits the profile
-language (default `ko`, set `--language en` at creation for English).
+language. For English, set `--language en` on the original jobs or when
+saving a supplied WAV.
 Use either a profile or the two manual reference flags. A broken profile
 stops the request before submission. See [speech details](docs/protocol.md#speech).
 

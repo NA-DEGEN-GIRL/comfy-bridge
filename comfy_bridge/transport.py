@@ -241,7 +241,7 @@ class Client:
                 time.sleep(min(5, remaining))
 
     def upload(self, path):
-        # A voice profile supplies its verified WAV snapshot. Other files stream from disk.
+        # Speech sends the checked WAV snapshot. Other files stream from disk.
         snapshot = isinstance(path, bytes)
         size = len(path) if snapshot else path.stat().st_size
         name = uuid.uuid4().hex + (".wav" if snapshot else path.suffix.lower())

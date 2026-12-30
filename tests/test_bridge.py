@@ -1363,7 +1363,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.server.uploads[name], source.read_bytes())
         self.assertEqual(self.server.prompt["1"]["inputs"], {
             "text": "Stay!", "direction": "Call out.", "language": "en", "voice": "any",
-            "takes": 5, "seed": 42, "reference": name, "reference_text": "Hi!", "request_id": RID,
+            "takes": 3, "seed": 42, "reference": name, "reference_text": "Hi!", "request_id": RID,
         })
 
     def test_speech_reference_and_recovery(self):

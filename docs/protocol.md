@@ -6,8 +6,10 @@ CLI 1.14.0 adds [`Comfy3D_speech`](../workflows/3d/speech.json).
 The required STRING is `text` (1–300 characters with spoken words).
 Optional fields are `direction` (up to 500 characters), `language` (`ko`
 or `en`), `voice` (`any`, `male`, `female`), `takes` (1–10), and `seed`
-(0–2147483647). Omission gives an empty direction, Korean, any voice,
-five takes and seed 42. Take index `i` starts at 1 and uses
+(0–2147483647). Omission gives an empty direction, Korean, any voice and
+seed 42. From CLI 1.16.0 the client sends five takes without a reference
+and three with either `--profile` or `--reference`. An explicit `--takes`
+always wins. The raw node default is unchanged. Take index `i` starts at 1 and uses
 `(seed + i - 1) % 2147483648`. The client submits once per line.
 
 For [reference conditioning](../workflows/3d/speech-reference.json),
@@ -29,6 +31,25 @@ and a UTF-8 `voice.json` containing `schema_version` (1), `language`,
 covers the other four fields encoded with Python's
 `json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()`.
 The digests detect accidental changes. Use profiles from trusted sources.
+
+CLI 1.16.0 adds `voice create DIR --from-takes NEUTRAL.wav STRONG.wav SOFT.wav`.
+It packs three caller-selected, distinct WAVs from separate completed speech
+jobs into the same two-file profile offline. Each file needs its adjacent
+`receipt.json` and matching size, SHA-256 and take record. The neutral job
+must be unconditioned. Each expression must use that exact neutral WAV
+directly in the same language. A non-stop finish or `generation_limit`
+blocks creation. The caller should audition all three and verify that
+`info.text` matches the words. The bridge removes bracketed acting cues,
+then joins the transcripts with a space. The result must fit 300 characters.
+
+The three 44.1 kHz mono PCM16 outputs retain every sample. The client adds
+100 ms of silence at each join, checks the 1–15 second limit with those gaps
+included, and returns `outside_target_duration` outside the preferred 8–13 s.
+There is no automatic trimming, rerendering, gain adjustment or selection.
+Keep the returned `data.sources` (role, job ID, WAV basename, seed, language,
+digest and warnings), `data.seconds` and `data.warnings` with caller state.
+The portable profile needs only `voice.json` and `reference.wav`.
+Both supplied and saved references upload the exact bytes checked locally.
 
 `speech TEXT --profile DIR` checks the files before connecting, then uploads
 the checked WAV bytes and uses the stored transcript and language. The profile
