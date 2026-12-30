@@ -328,7 +328,6 @@ function details(j = active) {
   const stats = create("div", "cut");
   if (j.task === "speech") {
     if (info.language) row(stats, "언어", ({ko: "한국어", en: "영어"})[info.language] || info.language);
-    if (info.direction) row(stats, "연기 지시", info.direction);
     if (info.execution) row(stats, "실행 방식", info.execution === "hybrid" ? "GPU + CPU" : "GPU");
     if (typeof info.reference_used === "boolean") row(stats, "목소리 참고", info.reference_used ? "사용" : "없음");
     if (Array.isArray(info.takes)) row(stats, "생성한 음성", info.takes.length + "개");
@@ -392,6 +391,11 @@ function details(j = active) {
     row(stats, "BVH 단위", "cm · 미터로 가져올 때 ×0.01");
   if (j.task !== "speech" && j.note.score) row(stats, "사선 실루엣 IoU", j.note.score);
   out.append(stats);
+  if (j.task === "speech" && info.direction) {
+    const direction = create("div", "cut");
+    direction.append(create("h3", "", "연기 지시"), create("p", "intro", info.direction));
+    out.append(direction);
+  }
   if (m.topology_by_mesh_node?.length) {
     const checks = create("details", "files");
     checks.append(create("summary", "", "메시 검사 결과"));

@@ -307,6 +307,12 @@ aside,
   font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
+.speechPlayer .seeds button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #102425;
+  font-weight: 650;
+}
 .speechPlayer .warning {
   color: #ffcf98;
   font-size: 13px;
