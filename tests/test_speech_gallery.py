@@ -77,10 +77,10 @@ class SpeechGalleryTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)
 
-    def get(self, path, headers=None):
+    def get(self, path, headers=None, method="GET"):
         client = HTTPConnection(*self.server.server_address, timeout=5)
         try:
-            client.request("GET", path, headers=headers or {})
+            client.request(method, path, headers=headers or {})
             response = client.getresponse()
             return response.status, response.headers, response.read()
         finally:
@@ -110,6 +110,33 @@ class SpeechGalleryTests(unittest.TestCase):
             file = self.folder / name
             file.write_bytes(bytes(file.stat().st_size))
             self.assertEqual(self.get(path)[0], 409)
+            self.assertEqual(self.get(path, {"Range": "bytes=0-1"})[0], 409)
+            self.assertEqual(self.get(path, method="HEAD")[0], 409)
+
+    def test_head_and_seeking(self):
+        for path in ["/", "/api/jobs", self.route + "receipt.json"]:
+            status, headers, body = self.get(path, method="HEAD")
+            self.assertEqual((status, body), (200, b""))
+            self.assertEqual(int(headers["Content-Length"]), len(self.get(path)[2]))
+        for name in ["take-01.wav", "take-02.ogg"]:
+            path = self.route + name
+            raw = (self.folder / name).read_bytes()
+            size = len(raw)
+            status, headers, body = self.get(path, method="HEAD")
+            self.assertEqual((status, body), (200, b""))
+            self.assertEqual(headers["Accept-Ranges"], "bytes")
+            self.assertEqual(int(headers["Content-Length"]), size)
+            for spec, start, stop in [("0-1", 0, 2), ("2-", 2, size), ("-3", size-3, size),
+                                      ("1-999999", 1, size), ("-999999", 0, size)]:
+                status, headers, body = self.get(path, {"Range": "bytes=" + spec})
+                self.assertEqual((status, body), (206, raw[start:stop]))
+                self.assertEqual(headers["Content-Range"], f"bytes {start}-{stop-1}/{size}")
+                self.assertEqual(int(headers["Content-Length"]), len(body))
+            for spec in [f"{size}-", "2-1", "-0", "-", "1-2,4-5", "nonsense", "9"*5000 + "-"]:
+                status, headers, body = self.get(path, {"Range": "bytes=" + spec})
+                self.assertEqual((status, body, headers["Content-Range"]), (416, b"", f"bytes */{size}"))
+            self.assertEqual(self.get(path, {"Range": "bytes=0-1", "Sec-Fetch-Site": "cross-site"})[0], 403)
+            self.assertEqual(self.get(path, {"Range": "bytes=0-1", "If-Range": '"old"'})[0], 200)
 
     def test_missing_pair_is_skipped(self):
         (self.folder / "take-02.ogg").unlink()

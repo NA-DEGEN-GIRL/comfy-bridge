@@ -577,7 +577,8 @@ function speechPreview(j, place, phase) {
     const hints = {
       long_lead_in: "소리가 작게 시작하는 구간이 1초 이상이에요",
       long_tail: "끝에 조용한 구간이 1초 이상 있어요",
-      near_silent: "음량이 매우 작아요",
+      near_silent: "무음이거나 음량이 매우 작아요",
+      short_for_text: "대사에 비해 발화가 짧아요. 빠진 말이 있는지 확인하세요",
       peak_at_full_scale: "최대 음량에 닿아서 소리가 깨질 수 있어요",
       generation_limit: "생성 길이 제한에 닿았어요. 끝말을 확인하세요",
       check_ending: "대사 끝을 확인하세요",

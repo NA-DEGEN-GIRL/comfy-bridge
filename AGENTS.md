@@ -69,6 +69,11 @@ comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --r
   choosing a take. Check the exact words, delivery, noise and end of line.
   Return all alternatives when the caller cannot audition them.
 - Speech uses the local worker. There is no automatic reroll or ranking.
+  Spell out quantities as spoken. Close each acting cue before the next.
+  Use the exact neutral words without cues as the reference transcript.
+  Review `short_for_text` for missing speech and `near_silent` for weak
+  audio. Neither can be packed with `--from-takes`. A quiet but complete
+  interjection can be shorter than one second.
   If CUDA and hybrid sound different, compare `info.execution` and retain
   the accepted WAV. Do not switch the user's GPU selection.
   [Reference formats, timing and retention](docs/protocol.md#speech).

@@ -4,13 +4,13 @@ import hashlib
 import io
 import json
 import os
-import re
 import stat
 import wave
 from pathlib import Path
 
 from . import BridgeError, invalid
 from .artifacts import manifest
+from .speech_quality import spoken_words, take_quality
 from .voices import LANGUAGES, SPEECH_REFERENCE, TRANSCRIPT_LIMIT, _pcm_payload, _plain, check_speech_text
 
 RATE = 44100
@@ -26,7 +26,7 @@ def _read(path, limit):
     return blob
 
 
-def _take(name, role, anchor):
+def _take(name, role, anchor, anchor_text):
     path = Path(name)
 
     def reject(reason):
@@ -47,7 +47,10 @@ def _take(name, role, anchor):
             raise ValueError
         text = info["text"]
         options = info.get("options", {})
-        if not isinstance(options, dict) or options.get("text", text) != text:
+        if not isinstance(options, dict) or not isinstance(text, str):
+            raise ValueError
+        original = options.get("text", text)
+        if not isinstance(original, str) or original.strip() != text.strip():
             raise ValueError
         if options.get("language", info["language"]) != info["language"]:
             raise ValueError
@@ -55,8 +58,8 @@ def _take(name, role, anchor):
         if type(seed) is not int or not 0 <= seed < 2**31:
             raise ValueError
         check_speech_text("text", text)
-        spoken = re.sub(r"\[[^\[\]]*\]", "", text).strip()
-        if len(text) > TRANSCRIPT_LIMIT or "[" in spoken or "]" in spoken:
+        spoken = spoken_words(text)
+        if len(text) > TRANSCRIPT_LIMIT:
             raise ValueError
         check_speech_text("reference_text", spoken)
         used = info["reference_used"]
@@ -77,6 +80,9 @@ def _take(name, role, anchor):
             reject("Start with a new, unreferenced voice. Use supplied recordings directly.")
     elif used is not True or source != anchor["sha256"] or info["language"] != anchor["language"]:
         reject("Generate both expressions directly from the selected neutral WAV in its language.")
+    elif "reference_text_sha256" in info and info["reference_text_sha256"] != hashlib.sha256(
+            anchor_text.encode("utf-8")).hexdigest():
+        reject("The reference transcript does not match the neutral take's spoken words.")
     try:
         # A short expression may be under one second. The neutral WAV must stand alone.
         channels, bits, rate, pcm = _pcm_payload(audio, min_seconds=1 if anchor is None else 0)
@@ -84,6 +90,12 @@ def _take(name, role, anchor):
             raise ValueError
     except (BridgeError, ValueError):
         reject("Expected an intact 44.1 kHz mono PCM16 speech output.")
+    # Older receipts have no duration sanity check. Inspect the verified bytes as well.
+    flags = set(warnings).union(take_quality(pcm, rate, spoken)["warnings"])
+    if "near_silent" in flags:
+        reject("The recording is nearly silent. Choose an audible take.")
+    if "short_for_text" in flags:
+        reject("The recording is too short for its words. Check for missing speech and choose another take.")
     return pcm, spoken, {
         "role": role, "job": receipt["id"], "wav": entry["filename"], "seed": seed,
         "sha256": digest, "language": info["language"], "warnings": warnings,
@@ -93,7 +105,7 @@ def _take(name, role, anchor):
 def assemble(names):
     parts, lines, selected = [], [], []
     for role, name in zip(("neutral", "strong", "soft"), names, strict=True):
-        pcm, text, take = _take(name, role, selected[0] if selected else None)
+        pcm, text, take = _take(name, role, selected[0] if selected else None, lines[0] if lines else None)
         if any(t["job"] == take["job"] or t["sha256"] == take["sha256"] for t in selected):
             invalid("Select three distinct recordings from separate speech jobs.", "from_takes")
         parts.append(pcm)

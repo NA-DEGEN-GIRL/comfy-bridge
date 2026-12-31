@@ -18,7 +18,7 @@ The standalone client installer never modifies a gateway.
                   "ComfyUI/comfy_extras/nodes_ultratex.py",
                   "rig_v2.py", "weight_transfer.py", "vendor/SkinTokens/src/rig_package/parser/bpy.py",
 -                 "parts_v2.py", "native.py",
-+                 "parts_v2.py", "native.py", "speech_worker.py",
++                 "parts_v2.py", "native.py", "speech_worker.py", "speech_quality.py",
 +                 "vendor/zonos3-small/revision.txt", "vendor/zonos3-small/model_specs/zonos3_small.json",
 +                 "vendor/zonos3-small/weights.sha256",
                   "gear_shape.py", "shape_glb.py", "shape_parts.py",
@@ -27,7 +27,7 @@ The standalone client installer never modifies a gateway.
          path = ROOT / name
          h.update((name + "=" + (sha(path) if path.is_file() else "absent") + "\n").encode())
 -    return "comfy3d-20261227.1+" + h.hexdigest()[:16]
-+    return "comfy3d-20261230.1+" + h.hexdigest()[:16]
++    return "comfy3d-20261231.1+" + h.hexdigest()[:16]
 
 
 @@ -358,4 +360,5 @@
@@ -93,22 +93,64 @@ The standalone client installer never modifies a gateway.
      class Worker:
 --- a/gateway.py
 +++ b/gateway.py
-@@ -402,5 +402,5 @@
+@@ -17,5 +17,5 @@
+ from backend import FILE, OUT, TASK_RE, WORK, read, valid_id, write
+ from gpu import ROOT, configure, lease, resolve, selection_lock
+-from pool import pool
++from pool import SpeechCapacityBusy, SpeechCapacityUnavailable, pool
+ from yarl import URL
+
+@@ -385,4 +385,17 @@
+
+
++async def assign_worker(rid, task, wait_seconds=24):
++    # Only retry before reservation, outside the pool lock. Never replay a POST.
++    deadline = time.monotonic() + wait_seconds
++    while True:
++        try:
++            return await pool.assign(rid, session, task)
++        except SpeechCapacityBusy:
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                raise
++            await asyncio.sleep(min(1, remaining))
++
++
+ async def proxy(request, path):
+     headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
+@@ -402,5 +415,8 @@
      if pending:
          try:
 -            origin=await pool.assign(pending.stem,session)
-+            origin=await pool.assign(pending.stem,session,read(pending)["task"])
++            origin=await assign_worker(pending.stem,read(pending)["task"])
++        except (SpeechCapacityBusy, SpeechCapacityUnavailable) as exc:
++            fail_pending(pending, str(exc))
++            raise web.HTTPServiceUnavailable(text=str(exc))
          except (OSError,ValueError,RuntimeError,TimeoutError,aiohttp.ClientError) as exc:
              print("Worker selection failed:",type(exc).__name__,str(exc)[:140],flush=True)
 --- a/pool.py
 +++ b/pool.py
-@@ -9,4 +9,5 @@
+@@ -5,8 +5,19 @@
+ import poolctl as ctl
+ from gpu import ROOT,lease,configure,selection_lock
++
++
++class SpeechCapacityBusy(BlockingIOError):
++    """No safe speech reservation yet. No lane or request ID was acquired."""
++
++
++class SpeechCapacityUnavailable(RuntimeError):
++    """The selected GPUs cannot host the speech model."""
++
++
+ class Pool:
+     def __init__(self):
          self.reset()
      def reset(self):
 +        self.speech_ids=set()
          self.revision=None;self.lanes=[];self.holders={};self.route_lock=asyncio.Lock();self.blocked=False
      def changed(self):
-@@ -71,7 +72,8 @@
+@@ -71,15 +82,32 @@
                  path=ROOT/"runs/jobs"/rid/"status.json"
                  if (path.exists() and ctl.read(path).get("status") in ('completed','failed')) or (not path.exists() and not (ROOT/'runs/pending'/(rid+'.json')).exists()):
 +                    self.speech_ids.discard(rid)
@@ -118,9 +160,24 @@ The standalone client installer never modifies a gateway.
 +    async def assign(self,rid,session,kind=None):
          async with self.route_lock:
              if not self.lanes or self.changed():raise BlockingIOError('Applying settings')
-@@ -82,4 +84,9 @@
+             self.tidy()
+             other=(await asyncio.to_thread(ctl.activity))[1]
+-            free={uid:int(v) for uid,v in await asyncio.to_thread(ctl.smi,'gpu=uuid,memory.free')}
++            if kind == "speech":
++                from speech_worker import HYBRID_MIB, RESIDENT_MIB
++                memory = await asyncio.to_thread(ctl.smi, "gpu=uuid,memory.free,memory.total")
++                free = {uid: int(available) for uid, available, total in memory if int(total) >= HYBRID_MIB}
++                if not any(lane["uid"] in free for lane in self.lanes):
++                    raise SpeechCapacityUnavailable("Speech needs a selected GPU with at least 28 GiB VRAM.")
++            else:
++                free={uid:int(v) for uid,v in await asyncio.to_thread(ctl.smi,'gpu=uuid,memory.free')}
+             def eligible(l):
                  if l['uid'] in other or (l['proc'] and l['proc'].returncode is not None):return False
                  if l['boot'] and l['boot'].done() and l['boot'].exception():return False
++                # A busy lane can free memory before the speech job runs. An idle one cannot.
++                if kind == "speech" and (l["uid"] not in free or
++                                         (not l["ids"] and free[l["uid"]] < HYBRID_MIB)):
++                    return False
 +                # Reserve the other lane while a speech batch is queued or running.
 +                if any(sibling is not l and sibling["uid"] == l["uid"] and sibling["ids"]
 +                       and (kind == "speech" or self.speech_ids.intersection(sibling["ids"]))
@@ -128,17 +185,20 @@ The standalone client installer never modifies a gateway.
 +                    return False
                  # A nearly full card may still queue behind the running job.
                  # Never start a parallel job on the other lane in that case.
-@@ -90,5 +97,15 @@
+@@ -89,6 +117,17 @@
+                 return True
              choices=[l for l in self.lanes if eligible(l)]
-             if not choices:raise BlockingIOError("No available GPU")
+-            if not choices:raise BlockingIOError("No available GPU")
 -            lane=min(choices,key=lambda l:(len(l['ids']),l['number'],l['port']))
++            if not choices:
++                if kind == "speech":
++                    raise SpeechCapacityBusy("Speech needs an exclusive GPU lane and 28 GiB free. Retry when available.")
++                raise BlockingIOError("No available GPU")
 +            if kind == "speech":
-+                from speech_worker import HYBRID_MIB, RESIDENT_MIB
 +                # Recheck free memory in the worker after waiting in this lane.
 +                def priority(lane):
-+                    mib = free.get(lane["uid"], 0)
-+                    return (mib < HYBRID_MIB and not lane["ids"], len(lane["ids"]),
-+                            mib < RESIDENT_MIB, lane["number"], lane["port"])
++                    return (len(lane["ids"]), free[lane["uid"]] < RESIDENT_MIB,
++                            lane["number"], lane["port"])
 +                lane = min(choices, key=priority)
 +                self.speech_ids.add(rid)
 +            else:
@@ -147,17 +207,15 @@ The standalone client installer never modifies a gateway.
              if not lane['proc'] and lane['boot'] is None:
 --- /dev/null
 +++ b/speech_worker.py
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,222 @@
 +"""One local ZONOS3-Small Q4 session per line. Return every take, never rank them."""
 +
-+import array
 +import hashlib
 +import json
 +import math
 +import os
 +import re
 +import struct
-+import sys
 +import tempfile
 +import time
 +import unicodedata
@@ -166,6 +224,7 @@ The standalone client installer never modifies a gateway.
 +
 +from backend import VENDOR, WEIGHTS, input_file, integer, run, sha, write
 +from gpu import smi
++from speech_quality import has_signal, spoken_words, take_quality
 +
 +RUNTIME = VENDOR / "zonos3-small"
 +WEIGHT_DIR = WEIGHTS / "zonos3-small"
@@ -182,8 +241,8 @@ The standalone client installer never modifies a gateway.
 +        unicodedata.category(c) == "Cc" and c not in "\r\n\t" for c in value
 +    ) or re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.I):
 +        raise ValueError(f"Invalid {name}. Use a single speaker and up to {limit} characters.")
-+    if spoken and not re.sub(r"\[[^\[\]]*\]", "", value).strip():
-+        raise ValueError(f"Provide spoken words for {name}.")
++    if spoken:
++        spoken_words(value)
 +    return value.strip()
 +
 +
@@ -259,6 +318,8 @@ The standalone client installer never modifies a gateway.
 +            or align != channels * (bits // 8) or byte_rate != rate * align
 +            or len(samples) % align or not byte_rate <= len(samples) <= 15 * byte_rate):
 +        raise ValueError(bad)
++    if not has_signal(samples, channels, bits, rate):
++        raise ValueError("Reference has no sustained signal in mono. Check silence and stereo polarity.")
 +    with wave.open(str(dst), "wb") as wav:
 +        wav.setparams((channels, bits // 8, rate, 0, "NONE", ""))
 +        wav.writeframes(samples)
@@ -291,46 +352,24 @@ The standalone client installer never modifies a gateway.
 +    return result
 +
 +
-+def analyze(wav, metrics):
++def analyze(wav, metrics, text=""):
 +    with wave.open(str(wav), "rb") as f:
 +        count = f.getnframes()
 +        if (f.getframerate(), f.getnchannels(), f.getsampwidth()) != (SAMPLE_RATE, 1, 2) or not (
 +            0 < count <= 65 * SAMPLE_RATE
 +        ):
 +            raise RuntimeError("Unexpected voice clip format or duration.")
-+        samples = array.array("h", f.readframes(count))
-+    if sys.byteorder != "little":
-+        samples.byteswap()
-+    if len(samples) != count:
++        pcm = f.readframes(count)
++    if len(pcm) != 2 * count:
 +        raise RuntimeError("Incomplete speech WAV.")
-+    warnings = []
++    quality = take_quality(pcm, SAMPLE_RATE, text)
 +    if metrics["finish_reason"] != "stop":
-+        warnings.append("generation_limit" if metrics["finish_reason"] == "length" else "check_ending")
-+    peak = max(abs(min(samples)), abs(max(samples)))
-+    if peak >= 32767:
-+        warnings.append("peak_at_full_scale")
-+    if peak < 328:
-+        warnings.append("near_silent")
-+    # Measure quiet edges only. Pauses may be intentional. Leave the samples intact.
-+    threshold = max(180, peak * 0.035)
-+    block = SAMPLE_RATE // 50
-+    spans = []
-+    for i in range(0, count, block):
-+        part = samples[i:i+block]
-+        if max(max(part), -min(part)) >= threshold:
-+            spans.append(i)
-+    start = (spans[0] if spans else count) / SAMPLE_RATE
-+    tail = max(0, count - spans[-1] - block) / SAMPLE_RATE if spans else 0
-+    if start >= 1.0:
-+        warnings.append("long_lead_in")
-+    if tail >= 1.0:
-+        warnings.append("long_tail")
++        quality["warnings"].insert(0, "generation_limit" if metrics["finish_reason"] == "length" else "check_ending")
 +    generation = float(metrics["wall_ms"]) / 1000
 +    if not math.isfinite(generation) or generation <= 0:
 +        raise RuntimeError("Invalid local speech timing.")
 +    return dict(seconds=round(count / SAMPLE_RATE, 4), generation_seconds=round(generation, 4),
-+                lead_in_seconds=round(start, 3), tail_seconds=round(tail, 3),
-+                finish_reason=metrics["finish_reason"], peak=round(peak/32768, 5), warnings=warnings)
++                finish_reason=metrics["finish_reason"], **quality)
 +
 +
 +def generate(job, p, policy, check):
@@ -353,6 +392,7 @@ The standalone client installer never modifies a gateway.
 +        if transcript:
 +            ref = work / "ref.wav"
 +            info["reference_sha256"] = reference(input_file(p["reference"], {".wav"}), ref)
++            info["reference_text_sha256"] = hashlib.sha256(transcript.encode("utf-8")).hexdigest()
 +            for row in batch:
 +                row.update(voice_ref=str(ref), reference_text=transcript)
 +        manifest = write(work / "batch.json", batch)
@@ -377,7 +417,7 @@ The standalone client installer never modifies a gateway.
 +            wav, ogg = job / (key + ".wav"), job / (key + ".ogg")
 +            if src.is_symlink() or not src.is_file():
 +                raise RuntimeError("Missing generated WAV.")
-+            take = analyze(src, metrics[key])
++            take = analyze(src, metrics[key], row["text"])
 +            src.replace(wav)
 +            encode.extend(["-i", wav])
 +            files.extend([wav, ogg])
@@ -392,11 +432,11 @@ The standalone client installer never modifies a gateway.
 +    return files, info
 --- /dev/null
 +++ b/check_speech.py
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,138 @@
 +import asyncio,os,tempfile,unittest,wave
 +from unittest.mock import patch
 +from pathlib import Path
-+import backend, pool, poolctl
++import backend, gateway, pool, poolctl
 +import speech_worker as s
 +D=Path(__file__).resolve().parent
 +
@@ -428,7 +468,8 @@ The standalone client installer never modifies a gateway.
 +    self.assertEqual([r['seed'] for r in s.prepare(dict(valid,seed=2147483647,takes=2))[0]],[2147483647,0])
 +    for p in [dict(text=""),dict(text='[gasps]'),dict(takes=True),dict(seed=-1),dict(reference='x'),
 +              dict(reference_text="x"),dict(direction="[speaker:2]"),dict(text="[Speaker1] x"),
-+              dict(text="[speaker_2]x"),dict(text="x"*301),dict(language="fr"),dict(takes=11)]:
++              dict(text="[speaker_2]x"),dict(text="x"*301),dict(language="fr"),dict(takes=11),
++              dict(text="Oops["),dict(text="[[bad]] Hi"),dict(text="Hi[]"),dict(text="…"),dict(text="\u200b")]:
 +        with self.assertRaises(ValueError): s.prepare({**valid,**p})
 + def test_voice(self):
 +    with tempfile.TemporaryDirectory() as tmp:
@@ -436,19 +477,43 @@ The standalone client installer never modifies a gateway.
 +        for rate,c,bits,sec,ok in [(16000,2,2,1,True),(16000,1,3,2,True),(48000,2,4,15,True),
 +                                (16000,1,2,16,False),(8000,1,2,3,False),(24000,3,2,3,False)]:
 +            with wave.open(str(wav),'wb') as w:
-+                w.setparams((c,bits,rate,0,'NONE',''));w.writeframes(bytes(c*bits*rate*sec))
++                period = (b'\x00'*(bits-1)+b'\x08')*c + (b'\x00'*(bits-1)+b'\xf8')*c
++                w.setparams((c,bits,rate,0,'NONE',''));w.writeframes(period*(rate*sec//2))
 +            if ok:self.assertEqual(s.reference(wav,dst), s.sha(wav))
 +            else:
 +                with self.assertRaises(ValueError): s.reference(wav,dst)
 +        wav.write_bytes(b'not a wav')
 +        with self.assertRaises(ValueError): s.reference(wav,dst)
++ def test_empty_reference(self):
++    with tempfile.TemporaryDirectory() as tmp:
++        wav=Path(tmp)/'a.wav'; dst=Path(tmp)/'b.wav'
++        for channels,samples in [(1,bytes(32000)),(1,b'\xff\x7f'+bytes(31998)),
++                                 (2,b'\x00\x10\x00\xf0\x00\xf0\x00\x10'*8000)]:
++            with wave.open(str(wav),'wb') as w:
++                w.setparams((channels,2,16000,0,'NONE',''));w.writeframes(samples)
++            with self.assertRaisesRegex(ValueError, "mono"):s.reference(wav,dst)
++            self.assertFalse(dst.exists())
 + def test_audio_flags(self):
 +    with tempfile.TemporaryDirectory() as tmp:
 +        wav=Path(tmp)/'out.wav'
 +        with wave.open(str(wav),'wb') as w:
-+            w.setparams((1,2,44100,0,'NONE',''));w.writeframes(bytes(90000)+b'\xff\x7f'*500+bytes(120000))
++            w.setparams((1,2,44100,0,'NONE',''));w.writeframes(bytes(90000)+b'\xff\x7f\x00\x80'*2000+bytes(120000))
 +        row=s.analyze(wav,dict(wall_ms=10,finish_reason='length'))
 +        self.assertEqual(set(row['warnings']),{'long_lead_in','long_tail','generation_limit','peak_at_full_scale'})
++ def test_short_for_text(self):
++    with tempfile.TemporaryDirectory() as tmp:
++        wav=Path(tmp)/'out.wav'
++        def flags(pcm, text):
++            with wave.open(str(wav),'wb') as w:
++                w.setparams((1,2,44100,0,'NONE',''));w.writeframes(pcm)
++            return s.analyze(wav,dict(wall_ms=10,finish_reason='stop'),text)['warnings']
++        short = b'\x00\x04\x00\xfc'*5880
++        self.assertIn('near_silent',flags(bytes(66150)+b'\xff\x7f'+bytes(66148),'Wait!'))
++        self.assertIn('short_for_text',flags(short,'엄마, 나 오늘 혼자 자전거 탔어!'))
++        self.assertIn('short_for_text',flags(bytes(88200)+short+bytes(88200),'The tide is coming in. Get back!'))
++        self.assertEqual(flags(short,'[whispers very softly] Wait!'),[])
++        self.assertEqual(flags(short,'[기쁜 목소리로] 와!'),[])
++        self.assertEqual(flags(short*5,'엄마, 나 오늘 혼자 자전거 탔어!'),[])
 + def test_mode(self):
 +    for free,layers in [(49152,0),(28672,20),(41000,20),(28671,None)]:
 +        with patch.dict(os.environ,CUDA_VISIBLE_DEVICES='test'),patch.object(s,'smi',return_value=[['test',free]]),patch.object(Path,'read_text',return_value='MemAvailable: 99999999 kB'):
@@ -466,10 +531,144 @@ The standalone client installer never modifies a gateway.
 +        self.assertEqual(q.lanes[-1]['ids'],set())
 +        q.speech_ids.clear()
 +        self.assertTrue((await q.assign('mesh2',None,'trellis')).endswith(':3'))
-+    with patch.object(poolctl,'activity',return_value=(set(),set())),patch.object(poolctl,'smi',return_value=[['A',31000],['B',90000]]):
++    def memory(query):
++        return [['A',31000,32000],['B',90000,96000]] if query.endswith("memory.total") else [['A',31000],['B',90000]]
++    with patch.object(poolctl,'activity',return_value=(set(),set())),patch.object(poolctl,'smi',side_effect=memory):
 +        asyncio.run(go())
++ def test_wait_for_speech_lane_without_reserving_low_memory_card(self):
++    async def go():
++        q=pool.Pool()
++        q.lanes=[dict(uid=uid,port=port,number=1+(port==3),proc=type('Ready',(),dict(returncode=None))(),
++                      boot=None,ids=set(ids)) for uid,port,ids in [('A',1,[]),('B',2,['one']),('B',3,['two'])]]
++        q.tidy=lambda:None
++        reservations=[]
++        q.record=lambda: reservations.append(set(q.speech_ids))
++        async def free_lane(delay):
++            self.assertFalse(q.route_lock.locked())
++            self.assertFalse(q.speech_ids or reservations or q.lanes[0]['ids'])
++            q.lanes[2]['ids'].clear()
++        with patch.object(gateway,'pool',q),patch.object(poolctl,'activity',return_value=(set(),set())), \
++             patch.object(poolctl,'smi',return_value=[['A',22000,32000],['B',90000,96000]]) as smi:
++            with self.assertRaises(pool.SpeechCapacityBusy):
++                await gateway.assign_worker('timeout','speech',wait_seconds=0)
++            with patch.object(gateway.asyncio,'sleep',side_effect=free_lane) as sleep:
++                self.assertTrue((await gateway.assign_worker('same-id','speech')).endswith(':2'))
++                sleep.assert_awaited_once()
++            self.assertEqual(reservations,[{'same-id'}])
++            smi.return_value=[['A',20000,24000],['B',23000,24000]]
++            with self.assertRaises(pool.SpeechCapacityUnavailable):
++                await gateway.assign_worker('no-fit','speech')
++            self.assertEqual(reservations,[{'same-id'}])
++    asyncio.run(go())
++ def test_no_retry_after_worker_reservation(self):
++    async def go():
++        with patch.object(gateway.pool,'assign',side_effect=BlockingIOError('Applying settings')) as assign:
++            with self.assertRaises(BlockingIOError):await gateway.assign_worker('id','speech')
++            assign.assert_awaited_once()
++    asyncio.run(go())
 + def test_legacy_worker(self):
 +    assert "speech" in backend.KINDS and 'trellis' in backend.KINDS
-+    for f in ['backend.py','gateway.py','extension.py','speech_worker.py','pool.py']:
++    for f in ['backend.py','gateway.py','extension.py','speech_worker.py','speech_quality.py','pool.py']:
 +        compile((D/f).read_text(),f,'exec')
 +if __name__=="__main__": unittest.main(verbosity=2)
+--- /dev/null
++++ b/speech_quality.py
+@@ -0,0 +1,98 @@
++"""Shared, dependency-free speech checks. Keep the gateway patch in sync."""
++
++import array
++import re
++import sys
++
++
++def spoken_words(text):
++    """Validate single-level cues and remove them without merging adjacent words."""
++    cue = r"\[[^\[\]]+\]"
++    plain = re.sub(cue, "", text)
++    if "[" in plain or "]" in plain or re.search(r"\[\s*\]", text):
++        raise ValueError("Use complete, non-empty [acting cues] without nested brackets.")
++    if not any(char.isalnum() for char in plain):
++        raise ValueError("Include spoken words outside [acting cues].")
++
++    def boundary(match):
++        before = text[:match.start()]
++        after = text[match.end():]
++        if not before or not after or after[0] in ".,!?;:…。，！？":
++            return ""
++        if before[-1].isalnum() and after[0].isalnum():
++            return " "
++        return " " if match[0].strip() != match[0] else ""
++
++    return re.sub(r"\s*(?:" + cue + r"\s*)+", boundary, text).strip()
++
++
++def _samples(pcm, width):
++    if width == 3:
++        return [int.from_bytes(pcm[i:i+3], "little", signed=True) for i in range(0, len(pcm), 3)]
++    values = array.array("h" if width == 2 else "i")
++    values.frombytes(pcm)
++    if sys.byteorder != "little":
++        values.byteswap()
++    return values
++
++
++def _varies(block, threshold):
++    # Exclude isolated peaks and DC. A quiet whisper can still vary over many samples.
++    ordered = sorted(block)
++    trim = len(ordered) // 100
++    return ordered[-1-trim] - ordered[trim] >= threshold
++
++
++def has_signal(pcm, channels, bits, rate):
++    """Require two non-flat 20 ms blocks after the model's mono downmix."""
++    width = bits // 8
++    size = (rate // 50) * channels * width
++    threshold = (16 << (bits - 16)) * channels
++    active = 0
++    for offset in range(0, len(pcm) - size + 1, size):
++        block = _samples(pcm[offset:offset+size], width)
++        if channels == 2:
++            block = [left + right for left, right in zip(block[::2], block[1::2])]
++        if _varies(block, threshold):
++            active += 1
++            if active == 2:
++                return True
++    return False
++
++
++def take_quality(pcm, rate, text):
++    """Estimate audible edges of generated mono PCM16. Preserve internal pauses."""
++    samples = _samples(pcm, 2)
++    peak = max(-min(samples), max(samples))
++    block = rate // 50
++    # Keep the original peak-based edge timings for comparison across worker versions.
++    threshold = max(180, peak * 0.035)
++    edges = []
++    active = []
++    for i in range(0, len(samples), block):
++        part = samples[i:i+block]
++        if max(max(part), -min(part)) >= threshold:
++            edges.append(i)
++        if len(part) >= block // 2 and _varies(part, 180):
++            active.append(i)
++    warnings = []
++    if peak >= 32767:
++        warnings.append("peak_at_full_scale")
++    if peak < 328 or len(active) < 2:
++        warnings.append("near_silent")
++    elif text:
++        span = (min(len(samples), active[-1] + block) - active[0]) / rate
++        spoken = spoken_words(text)
++        hangul = len(re.findall("[가-힣]", spoken))
++        latin = len(re.findall("[A-Za-z]", spoken))
++        # Deliberately generous rates. Short exclamations need no minimum duration.
++        if (hangul >= 6 and hangul > 20 * span) or (latin >= 18 and latin > 50 * span):
++            warnings.append("short_for_text")
++    lead = (edges[0] if edges else len(samples)) / rate
++    tail = max(0, len(samples) - edges[-1] - block) / rate if edges else 0
++    if lead >= 1:
++        warnings.append("long_lead_in")
++    if tail >= 1:
++        warnings.append("long_tail")
++    return dict(lead_in_seconds=round(lead, 3), tail_seconds=round(tail, 3),
++                peak=round(peak / 32768, 5), warnings=warnings)

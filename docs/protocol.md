@@ -31,6 +31,12 @@ Treat the upload, prompt history, line, directions and receipt as private.
 The original input and prompt history may remain on that host. The worker
 cleans its temporary reference and embeddings on normal exit, failure or
 cancellation. It publishes the reference hash, never the embedding.
+The updated worker also records `info.reference_text_sha256`, the SHA-256
+of the supplied transcript after stripping outer whitespace and encoding as
+UTF-8. The receipt omits the reference transcript. Treat the digest as private.
+Both client and worker check for a sustained signal after combining the
+channels to mono. Silence, isolated clicks or opposite-polarity channels
+can leave no usable signal. The original WAV stays unchanged.
 
 CLI 1.15.0 adds local voice profiles without changing the workflow.
 `voice create DIR --reference WAV --reference-text TEXT [--language ko|en]`
@@ -47,9 +53,15 @@ jobs into the same two-file profile offline. Each file needs its adjacent
 `receipt.json` and matching size, SHA-256 and take record. The neutral job
 must be unconditioned. Each expression must use that exact neutral WAV
 directly in the same language. A non-stop finish or `generation_limit`
-blocks creation. The caller should audition all three and verify that
+blocks creation. CLI 1.17.0 also refuses nearly silent takes and takes
+flagged as too short for their words. It checks each verified WAV even
+when the receipt predates the warnings. If an expression records the
+transcript digest, it must match the spoken text of the neutral take.
+Older receipts without that digest remain usable. Audition all three and verify that
 `info.text` matches the words. The bridge removes bracketed acting cues,
-then joins the transcripts with a space. The result must fit 300 characters.
+preserves word boundaries, then joins the transcripts with a space. It
+ignores outer whitespace when comparing the input to the worker text.
+Use balanced, nonempty cues without nesting. The result must fit 300 characters.
 
 The three 44.1 kHz mono PCM16 outputs retain every sample. The client adds
 100 ms of silence at each join, checks the 1–15 second limit with those gaps
@@ -76,6 +88,12 @@ Vorbis. Flags `long_lead_in` and `long_tail` indicate at least one second
 of low levels near an edge. `peak_at_full_scale`, `near_silent`,
 `generation_limit` and `check_ending` call for review. These checks do not
 verify the words, detect all background noise or trim the take.
+The worker flags `short_for_text` for an implausibly short span between
+active 20 ms blocks. It ignores cues and tests at least six Hangul syllables
+above 20 per second or at least 18 Latin letters above 50 per second.
+The rates are heuristics. Internal pauses count toward the span, and short
+interjections have no fixed minimum duration. The gallery supports HEAD
+and single byte ranges on verified audio files for seeking.
 
 `info.session_seconds` includes model startup and generation for the whole
 batch. Per-take generation times exclude shared startup. Use `finished -
@@ -85,9 +103,16 @@ wake-up, uploads and downloads. `info.execution` is `cuda` (at least 48 GiB
 free VRAM) or `hybrid` (at least 28 GiB free, 20 expert layers on CPU).
 Both require 64 GiB available system RAM in this deployment. The pool prefers
 an idle card that fits the full model. It excludes concurrent bridge jobs on
-that card during synthesis. Same-seed output can vary across execution modes.
+that card during synthesis. An idle card below 28 GiB free is ineligible.
+Speech can queue behind a single busy lane on a capable card. When no safe
+lane is available, the gateway rechecks for up to 24 seconds before returning
+a capacity error. It keeps the same request ID and does not replay the POST.
+The worker rechecks memory before synthesis. Same-seed output can vary across execution modes.
 
 The [worker patch](speech.patch) is for an existing compatible Linux gateway.
+Deploy `speech_quality.py` alongside `speech_worker.py` and restart the
+gateway while idle to load the scheduler changes. Keep the shared checks in
+the patch identical to `comfy_bridge/speech_quality.py`.
 Review it against the deployed version before use. The worker expects FFmpeg
 with libvorbis, CUDA, and an audio.cpp build with the ZONOS3-Small family,
 request sequences and CPU expert offload. Put `audiocpp_cli`, its CUDA runtime

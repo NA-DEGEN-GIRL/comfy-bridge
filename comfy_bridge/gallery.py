@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import tarfile
 import tempfile
 import threading
@@ -206,6 +207,20 @@ class GalleryServer(ThreadingHTTPServer):
     request_queue_size = 64
 
 
+def _byte_range(value, size):
+    """Return a half-open slice for a single HTTP byte range."""
+    match = re.fullmatch(r"bytes=([0-9]{0,20})-([0-9]{0,20})", value.strip(), re.I)
+    if not match or not any(match.groups()):
+        return None
+    first, last = match.groups()
+    if first:
+        start = int(first)
+        stop = min(int(last) + 1, size) if last else size
+    else:
+        start, stop = max(0, size - int(last)), size
+    return (start, stop) if start < stop else None
+
+
 class GalleryHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -216,8 +231,12 @@ class GalleryHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
 
-    def start(self, mime, n, download=None):
-        self.send_response(200)
+    def start(self, mime, n, download=None, *, status=200, content_range=None):
+        self.send_response(status)
+        if mime in ("audio/wav", "audio/ogg"):
+            self.send_header("Accept-Ranges", "bytes")
+        if content_range:
+            self.send_header("Content-Range", content_range)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(n))
         self.send_header("Cache-Control", "no-store")
@@ -242,6 +261,8 @@ class GalleryHandler(BaseHTTPRequestHandler):
         except (OSError, ValueError):
             self.fail(404)
 
+    do_HEAD = do_GET
+
     def respond(self):
         s = self.server
         host = "127.0.0.1:" + str(s.server_port)
@@ -262,7 +283,8 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 items, allow_nan=False, ensure_ascii=False, separators=(",", ":")
             ).encode()
             self.start("application/json", len(raw))
-            self.wfile.write(raw)
+            if self.command != "HEAD":
+                self.wfile.write(raw)
             return
         if path in s.assets:
             body = s.assets[path]
@@ -273,7 +295,8 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 ),
                 len(body),
             )
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
             return
         route = s.routes.get(path)
         if route is None:
@@ -286,16 +309,27 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 # Windows clients may replace a stale file as soon as they see the 409.
                 stream.close()
                 return self.fail(409)
-            stream.seek(0)
             # A manifest cannot turn a result file into executable code or HTML.
             mime = ASSET_MIME.get(file.suffix.lower(), "application/octet-stream")
-            self.start(
-                mime,
-                os.fstat(stream.fileno()).st_size,
-                file.name if mime == "application/octet-stream" else None,
-            )
-            while chunk := stream.read(1024**2):
+            size = os.fstat(stream.fileno()).st_size
+            start, stop = 0, size
+            ranges = self.headers.get_all("Range")
+            if (self.command == "GET" and mime in ("audio/wav", "audio/ogg")
+                    and ranges and "If-Range" not in self.headers):
+                bounds = _byte_range(",".join(ranges), size)
+                if bounds is None:
+                    return self.start(mime, 0, status=416, content_range=f"bytes */{size}")
+                start, stop = bounds
+                self.start(mime, stop - start, status=206, content_range=f"bytes {start}-{stop-1}/{size}")
+            else:
+                self.start(mime, size, file.name if mime == "application/octet-stream" else None)
+            if self.command == "HEAD":
+                return
+            stream.seek(start)
+            remaining = stop - start
+            while remaining and (chunk := stream.read(min(remaining, 1024**2))):
                 self.wfile.write(chunk)
+                remaining -= len(chunk)
 
 
 def serve(root, port, assets=None):

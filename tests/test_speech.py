@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from comfy_bridge.__main__ import main, parser
 from comfy_bridge.jobs import preflight
+from comfy_bridge.speech_quality import spoken_words
 from comfy_bridge.workflows import catalog
 
 GRAPHS = Path(__file__).resolve().parents[1] / "workflows" / "3d"
@@ -23,7 +24,10 @@ def pcm(*, channels=1, width=2, rate=16000, frames=None):
     buf = io.BytesIO()
     with wave.open(buf, "wb") as clip:
         clip.setparams((channels, width, rate, 0, "NONE", ""))
-        clip.writeframes(bytes((frames if frames is not None else rate) * channels * width))
+        count = frames if frames is not None else rate
+        period = b"".join((v << (width * 8 - 8)).to_bytes(width, "little", signed=True) * channels
+                          for v in (4, -4))
+        clip.writeframes((period * ((count + 1) // 2))[:count * channels * width])
     return buf.getvalue()
 
 
@@ -242,6 +246,43 @@ class SpeechTests(unittest.TestCase):
         ):
             self.path.write_bytes(clip[:4] + struct.pack("<I", len(clip) - 8) + clip[8:])
             self.assertEqual(self.check("안녕", *self.ref)[1], {"reference": self.path.read_bytes()})
+
+    def test_acting_cues_require_spoken_words(self):
+        for bad in ("Oops[", "Oops]", "No[[way]]!", "Hi []", "[ ] Hi", "…", "\u200b", "[laughs] !!!"):
+            with self.subTest(text=bad):
+                self.invalid(bad)
+                self.invalid("Hi!", *self.ref[:-1], bad)
+        for text, expected in [
+            ("Stop[shouts]right there!", "Stop right there!"),
+            ("[shouts] Stop [breathes] [shouts] right there!", "Stop right there!"),
+            ("오지[shouts]마[gasps]!", "오지 마!"),
+            ("Wait, [whispers]listen.", "Wait, listen."),
+            ("Wait!\n[whispers]  Listen.", "Wait! Listen."),
+        ]:
+            self.assertEqual(spoken_words(text), expected)
+            self.assertEqual(self.check(text)[0]["text"], text)
+
+    def test_gateway_and_client_share_quality_checks(self):
+        root = GRAPHS.parents[1]
+        patch_text = (root / "docs/speech.patch").read_text(encoding="utf8")
+        addition = patch_text.split("+++ b/speech_quality.py\n", 1)[1].split("\n--- ", 1)[0]
+        source = "\n".join(line[1:] for line in addition.splitlines() if line.startswith("+")) + "\n"
+        self.assertEqual(source, (root / "comfy_bridge/speech_quality.py").read_text(encoding="utf8"))
+
+    def test_silent_and_cancelled_references_fail_offline(self):
+        for width in (2, 3, 4):
+            sample = (10 << (8*width - 8)).to_bytes(width, "little", signed=True)
+            inverse = (-(10 << (8*width - 8))).to_bytes(width, "little", signed=True)
+            for channels, data in [
+                (1, bytes(width * 16000)), (1, sample * 16000),
+                (1, sample + bytes(width * 15999)),
+                (2, (sample + inverse + inverse + sample) * 8000),
+            ]:
+                with self.subTest(width=width, channels=channels):
+                    self.path.write_bytes(pcm(width=width, channels=channels)[:44] + data)
+                    self.invalid("Hi!", *self.ref)
+                    self.create(*self.ref, expected=2)
+                    self.assertFalse(self.profile.exists())
 
     def test_invalid_wavs_never_connect(self):
         raw = pcm()

@@ -125,6 +125,10 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 [캐릭터별로 저장](#reuse-a-character-voice)해. 이미 쓸 수 있는 녹음이 있으면 바로 저장해도 돼.
 다음 대사부터는 같은 프로필과 장면별 연기 지시를 사용해. 항상 같은 녹음을 참고하지만
 감정에 따라 음색이 달라질 수 있으니 평소 말투와 외침을 모두 비교해 봐.
+숫자는 ‘두 그릇’처럼 읽을 말로 써 줘. `short_for_text`는 대사에 비해 발화가 너무
+짧다는 뜻이야. `near_silent`는 무음이거나 음량이 매우 작은 경우야. 두 경고가
+있는 녹음도 받아서 들을 수 있어. 세 녹음을 합쳐 저장할 때는 해당 후보를 바꿔 줘.
+스테레오 참조는 두 채널을 합쳐도 목소리가 들려야 해.
 
 `gallery`로 결과를 비교할 수 있어. 추출한 동작을 캐릭터에 입히고
 손 위치나 관통을 다듬는 과정은 Blender 등에서 따로 진행해.
@@ -501,6 +505,10 @@ comfy-bridge speech "줄을 잡아요. 제가 배를 조금 더 가까이 댈게
 ```
 
 Creating the folder is offline and refuses to overwrite an existing path.
+Use the neutral words without acting cues as the reference transcript.
+The client rechecks older WAVs for near silence and implausibly short
+speech. If `--from-takes` identifies a problem, audition another take
+for that role. All original candidates remain available in the gallery.
 Keep both `voice.json` and `reference.wav` private. Copy the complete folder
 to reuse it on another client. `speech` checks both files and sends the
 reference and transcript to the configured gateway. It inherits the profile

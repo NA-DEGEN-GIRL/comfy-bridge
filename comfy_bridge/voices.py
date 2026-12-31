@@ -9,6 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import invalid
+from .speech_quality import has_signal, spoken_words
 
 LANGUAGES = ["ko", "en"]
 TRANSCRIPT_LIMIT = 300
@@ -27,8 +28,11 @@ def check_speech_text(key, value):
         invalid(f"{key} must be text without control characters.", key)
     if re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.IGNORECASE):
         invalid("Omit speaker, backchannel and <|...|> control tokens.", key)
-    if key != "direction" and not re.sub(r"\[[^\[\]]*\]", "", value).strip():
-        invalid(f"{key} must contain spoken words outside [tags].", key)
+    if key != "direction":
+        try:
+            spoken_words(value)
+        except ValueError as exc:
+            invalid(str(exc), key)
     if key == "reference_text" and len(value) > TRANSCRIPT_LIMIT:
         invalid(f"Supply at most {TRANSCRIPT_LIMIT} characters for --reference-text.", key)
 
@@ -36,7 +40,9 @@ def check_speech_text(key, value):
 def check_reference(path):
     with path.open("rb") as stream:
         data = stream.read(SPEECH_REFERENCE["max_bytes"] + 1)
-    _pcm_payload(data, min_seconds=SPEECH_REFERENCE["seconds"]["min"])
+    channels, bits, rate, pcm = _pcm_payload(data, min_seconds=SPEECH_REFERENCE["seconds"]["min"])
+    if not has_signal(pcm, channels, bits, rate):
+        invalid("Reference has no sustained signal in mono. Check silence and stereo polarity.", "reference")
     return data
 
 

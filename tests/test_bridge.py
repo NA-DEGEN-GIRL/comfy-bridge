@@ -1350,7 +1350,7 @@ class BridgeTests(unittest.TestCase):
         source = self.root / "private speaker.WAV"
         with wave.open(str(source), "wb") as clip:
             clip.setparams((1, 2, 16000, 0, "NONE", ""))
-            clip.writeframes(bytes(32000))
+            clip.writeframes(b"\x00\x04\x00\xfc" * 8000)
         path = str(self.root / "private name")
         self.call("voice", "create", path, "--language", "en",
                   "--reference", str(source), "--reference-text", "Hi!")
@@ -1370,7 +1370,7 @@ class BridgeTests(unittest.TestCase):
         path = self.root / "voice sample.WAV"
         with wave.open(str(path), "wb") as clip:
             clip.setparams((1, 2, 16000, 0, "NONE", ""))
-            clip.writeframes(bytes(32000))
+            clip.writeframes(b"\x00\x04\x00\xfc" * 8000)
         args = [
             "speech", "[laughs] We made it!", "--language", "en", "--voice", "female",
             "--direction", "Surprised", "--takes", "2", "--seed", "2147483647",

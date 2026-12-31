@@ -39,7 +39,8 @@ class SelectedTakesTests(unittest.TestCase):
     def record(self, i, *, rate=RATE, audio=None):
         path = self.paths[i]
         path.parent.mkdir(exist_ok=True)
-        self.raw[i] = struct.pack("<h", (i + 1) * 1000) * self.frames[i]
+        level = (i + 1) * 1000
+        self.raw[i] = (struct.pack("<hh", level, -level) * ((self.frames[i]+1)//2))[:2*self.frames[i]]
         if audio is None:
             buf = io.BytesIO()
             with wave.open(buf, "wb") as clip:
@@ -136,6 +137,39 @@ class SelectedTakesTests(unittest.TestCase):
         data = self.create()["data"]
         self.assertEqual((data["seconds"], data["warnings"]), (6.7, ["outside_target_duration"]))
 
+    def test_outer_whitespace_and_tag_boundaries_survive_old_receipts(self):
+        self.lines[1] = "Stop[shouts]right there!"
+        self.record(1)
+        for i in range(3):
+            self.receipts[i]["info"]["options"] = {"text": "\t " + self.lines[i] + "\r\n"}
+            self.write_receipt(i)
+        self.create()
+        fields = json.loads((self.dest / "voice.json").read_text(encoding="utf8"))
+        self.assertEqual(fields["reference_text"], "Stay here. Stop right there! I know.")
+
+    def test_check_reference_transcript_if_recorded(self):
+        info = self.receipts[1]["info"]
+        info["reference_text_sha256"] = digest(b"Wrong transcript.")
+        self.write_receipt(1)
+        self.assertIn("transcript", self.reject()["message"])
+        info["reference_text_sha256"] = digest(b"Stay here.")
+        self.write_receipt(1)
+        self.create()
+
+    def test_block_silent_and_short_expressions_even_with_legacy_receipts(self):
+        original = self.paths[1].read_bytes()
+        self.record(1, audio=original[:44] + bytes(len(original)-44))
+        self.assertIn("strong", self.reject()["message"])
+        self.frames[1] = round(.2667 * RATE)
+        for text in ("엄마, 나 오늘 혼자 자전거 탔어!", "The tide is coming in. Get back to the shore!"):
+            self.lines[1] = text
+            self.record(1)
+            self.assertIn("too short", self.reject()["message"])
+        short = self.raw[1]
+        self.frames[1] = RATE * 3
+        self.record(1, audio=original[:44] + short + bytes(len(original)-44-len(short)))
+        self.assertIn("too short", self.reject()["message"])
+
     def test_refuse_ambiguous_or_incomplete_inputs(self):
         for args in [self.args[:-1], [*self.args, "--reference", str(self.paths[0])],
                      [*self.args, "--language", "en"], [*self.args, "--reference-text", "Override."],
@@ -165,6 +199,9 @@ class SelectedTakesTests(unittest.TestCase):
             (2, "info", {"reference_used": False}), (1, "info", {"language": "ko"}),
             (1, "info", {"text": "[shout]"}), (2, "info", {"text": "[unclosed"}),
             (2, "info", {"options": {"text": "Different."}}),
+            (0, "info", {"options": {"text": "Stay  here."}}),
+            (1, "info", {"options": {"text": None}}),
+            (2, "take", {"warnings": ["near_silent"]}), (2, "take", {"warnings": ["short_for_text"]}),
             (1, "job", {"status": "failed"}), (1, "job", {"task": "rig"}),
             (2, "take", {"warnings": ["generation_limit"]}), (2, "take", {"finish_reason": "length"}),
             (1, "take", {"seed": True}), (1, "take", {"wav": "other.wav"}),

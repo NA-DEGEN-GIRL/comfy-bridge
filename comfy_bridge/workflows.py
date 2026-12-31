@@ -420,7 +420,7 @@ TASKS = {
                             "lead_in_seconds", "tail_seconds", "peak", "finish_reason"],
             "sample_rate_hz": 44100,
             "channels": 1,
-            "warning_codes": ["long_lead_in", "long_tail", "near_silent", "peak_at_full_scale",
+            "warning_codes": ["long_lead_in", "long_tail", "near_silent", "short_for_text", "peak_at_full_scale",
                               "generation_limit", "check_ending"],
             "automatic_selection": False,
             "recurring_voice": {
@@ -435,13 +435,13 @@ TASKS = {
         },
         "rules": [
             "Use one speaker. Include spoken words and put acting instructions in --direction or short [tags]. "
-            "Omit speaker, backchannel and <|...|> control tokens.",
+            "Close each cue before the next. Omit speaker, backchannel and <|...|> control tokens.",
             "The worker selects the mode automatically. Hybrid CPU/GPU requires 28 GiB free VRAM. "
             "Resident CUDA is preferred with at least 48 GiB free. Both need 64 GiB available host RAM. "
             "The same seed can sound different across execution modes.",
             "Supply both reference flags or omit both. Use a voice you have permission to use. "
             "The clip must be a 1-15 second integer PCM WAV, mono or stereo, "
-            "16/24/32-bit, 16000-48000 Hz, up to 8 MiB.",
+            "16/24/32-bit, 16000-48000 Hz, up to 8 MiB. Check that the voice is audible in mono.",
             (
                 "For a new recurring character, choose a neutral take. Use it directly as --reference "
                 "for both a strong and a soft line. Save your three selections offline with "
@@ -450,7 +450,8 @@ TASKS = {
                 "For a one-off line no profile is required."
             ),
             "Submit once for all takes. Seeds start at --seed, increment by one and wrap to 0 after 2147483647. "
-            "Read info.takes in the receipt and review each WAV or OGG. No take is selected automatically.",
+            "Read info.takes in the receipt and review each WAV or OGG. No take is selected automatically. "
+            "Profile assembly rejects near_silent and short_for_text takes, including older audio rechecked offline.",
         ],
     },
     "kimodo": {
