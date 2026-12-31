@@ -118,8 +118,12 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 
 대사는 `comfy-bridge speech "뒤로 물러나! 다리가 무너진다!" --direction "달려오는 동료에게 숨 가쁘게 외친다." --out ./voices`처럼 요청해.
 업데이트된 워커는 나이나 지역 억양을 미리 지정하지 않아. 필요하면 `--direction`에
-“부산 사투리로 손님을 반기는 할머니”처럼 적어. 참고 음성의 특성을 살리려면
-`--voice`는 기본값인 `any`로 두고 장면에 필요한 연기만 지시해.
+“부산 사투리로 손님을 반기는 할머니”처럼 적어. 다만 ZONOS3-Small Q4_0에서
+참고 음성 없이 만든 네 목소리로 시험했을 때, 사투리 어미를 읽어도 부산 억양은
+자연스럽게 나오지 않았어. 억양이 중요하면 그 인물이 해당 사투리로 말하는 녹음을
+참고 음성으로 쓰고 새 대사도 직접 들어 봐. 순수 로컬로 작업할 때는 참고 음성의
+원본도 어디서 만들었는지 확인해. `--voice`는 기본값인 `any`로 두고 장면에 필요한 연기만 지시해.
+
 참고 음성이 없으면 `--direction`에 음역과 말투를 적고
 `gallery --root ./voices`에서 후보를 들어봐. 깨끗하고 대사가 온전한 후보를 고른 뒤
 [캐릭터별로 저장](#reuse-a-character-voice)해. 이미 쓸 수 있는 녹음이 있으면 바로 저장해도 돼.
@@ -462,6 +466,11 @@ comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --r
 - The updated worker leaves age and accent open. Request them in `--direction`
   when needed. With a reference, leave `--voice` at `any` for no gender hint.
   Check `info.sampling.instruction` in the receipt and listen for the intended accent.
+- In a Busan Korean trial with ZONOS3-Small Q4_0, four voices created without
+  a reference could read dialect endings but did not reliably reproduce the
+  regional intonation. When the accent matters, use a permitted recording of
+  the speaker using that dialect and audition a new line. For fully local
+  work, check where the original reference was created as well.
 - Use 1–300 characters including short inline cues, plus up to 500 characters
   for `--direction`. Spell out numbers and abbreviations as spoken. For long
   dialogue, split at natural pauses and check the end of each line.
