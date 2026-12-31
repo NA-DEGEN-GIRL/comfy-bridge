@@ -8,7 +8,7 @@ import struct
 from contextlib import suppress
 from pathlib import Path
 
-from . import invalid
+from . import BridgeError, invalid
 from .speech_quality import has_signal, spoken_words
 
 LANGUAGES = ["ko", "en"]
@@ -23,14 +23,14 @@ SPEECH_REFERENCE = {
 }
 
 
-def check_speech_text(key, value):
+def check_speech_text(key, value, *, legacy_profile=False):
     if not isinstance(value, str) or re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]", value):
         invalid(f"{key} must be text without control characters.", key)
     if re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.IGNORECASE):
         invalid("Omit speaker, backchannel and <|...|> control tokens.", key)
     if key != "direction":
         try:
-            spoken_words(value)
+            spoken_words(value, reference=key == "reference_text" and not legacy_profile)
         except ValueError as exc:
             invalid(str(exc), key)
     if key == "reference_text" and len(value) > TRANSCRIPT_LIMIT:
@@ -40,19 +40,23 @@ def check_speech_text(key, value):
 def check_reference(path):
     with path.open("rb") as stream:
         data = stream.read(SPEECH_REFERENCE["max_bytes"] + 1)
-    channels, bits, rate, pcm = _pcm_payload(data, min_seconds=SPEECH_REFERENCE["seconds"]["min"])
+    channels, bits, rate, pcm = _pcm_payload(data)
+    seconds = SPEECH_REFERENCE["seconds"]
+    frames = len(pcm) // (channels * (bits // 8))
+    if not seconds["min"] * rate <= frames <= seconds["max"] * rate:
+        invalid("Choose a reference WAV lasting 1-15 seconds.", "reference")
     if not has_signal(pcm, channels, bits, rate):
         invalid("Reference has no sustained signal in mono. Check silence and stereo polarity.", "reference")
     return data
 
 
-def _pcm_payload(data, *, min_seconds):
+def _pcm_payload(data):
     """Check RIFF lengths and integer PCM, including extensible WAV on Python 3.11."""
     limits = SPEECH_REFERENCE
 
     def bad_wav():
         invalid(
-            "Use a complete 1-15 second PCM WAV, mono or stereo, 16/24/32-bit integer, "
+            "Use a complete PCM WAV, mono or stereo, 16/24/32-bit integer, "
             "16000-48000 Hz and at most 8 MiB.",
             "reference",
         )
@@ -95,7 +99,7 @@ def _pcm_payload(data, *, min_seconds):
             bad_wav()
     elif encoding != 1:
         bad_wav()
-    hz, seconds = limits["sample_rate_hz"], limits["seconds"]
+    hz = limits["sample_rate_hz"]
     if (
         channels not in limits["channels"]
         or bits not in limits["bits_per_sample"]
@@ -103,14 +107,13 @@ def _pcm_payload(data, *, min_seconds):
         or align != channels * (bits // 8)
         or byte_rate != rate * align
         or not payload or len(payload) % align
-        or not min_seconds * byte_rate <= len(payload) <= seconds["max"] * byte_rate
     ):
         bad_wav()
     return channels, bits, rate, payload
 
 
-def _manifest(language, transcript, audio):
-    check_speech_text("reference_text", transcript)
+def _manifest(language, transcript, audio, *, legacy_profile=False):
+    check_speech_text("reference_text", transcript, legacy_profile=legacy_profile)
     if language not in LANGUAGES:
         invalid("Use a profile with language ko or en.", "profile")
     fields = {
@@ -132,7 +135,7 @@ def create_profile(args):
         from .voice_takes import assemble
 
         language, text, audio, details = assemble(args.from_takes)
-        return {**_save_profile(args.folder, language, text, audio), **details}
+        return {**_save_profile(args.folder, language, text, audio, details["sources"]), **details}
     if args.reference_text is None:
         invalid("Supply the exact transcript with --reference-text.", "reference_text")
     source = Path(args.reference)
@@ -141,8 +144,19 @@ def create_profile(args):
     return _save_profile(args.folder, args.language or "ko", args.reference_text, check_reference(source))
 
 
-def _save_profile(destination, language, transcript, audio):
+def _save_profile(destination, language, transcript, audio, takes=None):
     fields = _manifest(language, transcript, audio)
+    # Optional, local-only provenance. Keep the v1 manifest portable and avoid
+    # copying arbitrary receipt fields, paths or dialogue into the sidecar.
+    provenance = {
+        "schema_version": 1, "profile_sha256": fields["profile_sha256"],
+        "method": "import", "origin": "unknown",
+        "sources": [{"role": "reference", "sha256": fields["reference_sha256"]}],
+    }
+    if takes is not None:
+        keys = ("role", "job", "index", "sha256", "reference_used", "reference_sha256")
+        provenance.update(method="from_takes", origin="speech_receipts",
+                          sources=[{k: take[k] for k in keys if k in take} for take in takes])
     folder = Path(destination)
     try:
         folder.mkdir(mode=0o700, parents=True)
@@ -153,6 +167,7 @@ def _save_profile(destination, language, transcript, audio):
     try:
         for name, data in (
             ("reference.wav", audio),
+            ("sources.json", (json.dumps(provenance, indent=2) + "\n").encode()),
             ("voice.json", (json.dumps(fields, ensure_ascii=False, indent=2) + "\n").encode()),
         ):
             path = folder / name
@@ -200,10 +215,18 @@ def load_profile(name):
         if not isinstance(fields, dict) or type(fields.get("schema_version")) is not int:
             raise ValueError
         audio = check_reference(clip)
-        expected = _manifest(fields["language"], fields["reference_text"], audio)
+        expected = _manifest(fields["language"], fields["reference_text"], audio, legacy_profile=True)
+        if fields != expected:
+            invalid("Profile changed or unsupported. Restore both original files or create a new profile.", "profile")
+        # Verify the unmodified transcript first. Legacy profiles can contain
+        # acting cues, but only the spoken words belong in a new request.
+        transcript = fields["reference_text"]
+        if "[" in transcript:
+            transcript = spoken_words(transcript)
+            check_speech_text("reference_text", transcript)
+    except BridgeError as exc:
+        invalid(f"Invalid voice profile. {exc}", "profile")
     except (OSError, ValueError, KeyError, RecursionError):
         invalid("Cannot read this profile. Copy the complete folder created by voice create.", "profile")
-    if fields != expected:
-        invalid("Voice profile changed or unsupported. Restore both original files or create a new profile.", "profile")
     # The uploader sends this snapshot even if the file changes while waiting for a GPU.
-    return fields["language"], fields["reference_text"], audio
+    return fields["language"], transcript, audio

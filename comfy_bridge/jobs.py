@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import time
 import uuid
 from pathlib import Path
@@ -98,6 +99,27 @@ def lookup(client, rid):
         raise
 
 
+def fetch_hint(rid, out):
+    command = "comfy-bridge fetch " + rid
+    if out == "comfy-bridge-results":
+        return command
+    # A local copyable hint only. Never interpolate worker data or connection flags.
+    if any(ord(c) < 32 for c in out) or (os.name == "nt" and any(c in out for c in "‘’‚‛")):
+        return command + " --out DIR"
+    quoted = "'" + out.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(out)
+    return command + (" --out=" if out.startswith("-") else " --out ") + quoted
+
+
+def failed_job(rid, result):
+    return BridgeError(
+        "JOB_FAILED",
+        str(result.get("error_message") or "Worker reported a failure.")[:480],
+        exit_code=4,
+        job_id=rid,
+        next_command="comfy-bridge status " + rid,
+    )
+
+
 def wait(client, rid, timeout, *, status_only=False):
     deadline = time.monotonic() + timeout
     retries, reconnect = 0, False
@@ -127,13 +149,7 @@ def wait(client, rid, timeout, *, status_only=False):
         ):
             return result
         if result["status"] == "failed":
-            raise BridgeError(
-                "JOB_FAILED",
-                str(result.get("error_message") or "Worker reported a failure.")[:480],
-                exit_code=4,
-                job_id=rid,
-                next_command="comfy-bridge status " + rid,
-            )
+            raise failed_job(rid, result)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             if status_only:
@@ -254,6 +270,18 @@ def submit(client, args, inputs, rid):
             if exc.code == "JOB_EXISTS":
                 exc.next_command = "comfy-bridge status " + rid
             raise
+        if exc.code in {"SERVICE_UNAVAILABLE", "GPU_BUSY", "HTTP_ERROR"}:
+            # Assignment can fail after the gateway reserves the ID. Confirm a
+            # terminal failure once, passively. Anything else remains uncertain.
+            try:
+                result = client.lookup(rid)
+            except (BridgeError, *NETWORK_ERRORS, KeyboardInterrupt, ValueError, KeyError, TypeError, RecursionError):
+                raise unknown(rid) from None
+            if (isinstance(result, dict) and result.get("id") == rid
+                    and result.get("task") == args.cmd and result.get("status") == "failed"):
+                failure = failed_job(rid, result)
+                failure.submitted = True
+                raise failure from None
         raise unknown(rid) from None
     except (*NETWORK_ERRORS, KeyboardInterrupt, ValueError, KeyError, TypeError, RecursionError):
         raise unknown(rid) from None
@@ -293,7 +321,7 @@ def execute(client, args, inputs):
     except BridgeError as exc:
         exc.job_id = rid
         if exc.code not in {"JOB_FAILED", "JOB_NOT_FOUND"}:
-            exc.next_command = "comfy-bridge fetch " + rid
+            exc.next_command = fetch_hint(rid, args.out)
         if args.cmd in TASKS:
             exc.retry = False
             exc.submitted = True

@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from comfy_bridge.__main__ import main, parser
 from comfy_bridge.jobs import preflight
-from comfy_bridge.speech_quality import spoken_words
+from comfy_bridge.speech_quality import spoken_words, take_quality
 from comfy_bridge.workflows import catalog
 
 GRAPHS = Path(__file__).resolve().parents[1] / "workflows" / "3d"
@@ -53,6 +53,7 @@ class SpeechTests(unittest.TestCase):
         result = json.loads(out.getvalue())
         self.assertEqual(result["data"], {"submitted": False})
         self.assertIn(result["error"]["code"], ("USAGE", "INVALID_INPUT"))
+        return result["error"]
 
     def test_catalog_help_and_api_examples(self):
         self.assertIn("voice create", catalog()["commands"]["voice"])
@@ -131,7 +132,13 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(Path(saved["folder"]), self.profile)
         self.assertEqual(saved["language"], "ko")
         self.assertEqual(saved["reference_sha256"], hashlib.sha256(pcm()).hexdigest())
-        self.assertEqual({x.name for x in self.profile.iterdir()}, {"reference.wav", "voice.json"})
+        self.assertEqual({x.name for x in self.profile.iterdir()}, {"reference.wav", "voice.json", "sources.json"})
+        provenance = json.loads((self.profile / "sources.json").read_bytes())
+        self.assertEqual(provenance, {
+            "schema_version": 1, "profile_sha256": saved["profile_sha256"],
+            "method": "import", "origin": "unknown",
+            "sources": [{"role": "reference", "sha256": saved["reference_sha256"]}],
+        })
         manifest = json.loads((self.profile / "voice.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest, {
             "language": "ko", "reference_text": "오랜만이야.", "schema_version": 1,
@@ -146,6 +153,44 @@ class SpeechTests(unittest.TestCase):
         self.assertEqual(params["reference_text"], "오랜만이야.")
         self.assertEqual(params["direction"], "밝게")
         self.assertEqual(params["language"], "ko")
+
+    def test_reject_new_reference_cues_but_load_verified_legacy_profile(self):
+        text = '"[whispers] 조용히 따라와."'
+        error = self.invalid("[shouts] 지금!", *self.ref[:-1], text)
+        self.assertEqual(error["field"], "reference_text")
+        self.assertIn("Remove [acting cues]", error["message"])
+        self.create(*self.ref[:-1], text, expected=2)
+        self.assertFalse(self.profile.exists())
+
+        self.create(*self.ref)
+        (self.profile / "sources.json").unlink()
+        manifest = self.profile / "voice.json"
+        fields = json.loads(manifest.read_bytes())
+        fields.pop("profile_sha256")
+        fields["reference_text"] = text
+        canonical = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
+        fields["profile_sha256"] = hashlib.sha256(canonical).hexdigest()
+        original = json.dumps(fields).encode()
+        manifest.write_bytes(original)
+        params, uploads, _ = self.check("[shouts] 지금!", "--profile", str(self.profile))
+        self.assertEqual((params["text"], params["reference_text"]), ("[shouts] 지금!", '"조용히 따라와."'))
+        self.assertEqual(uploads, {"reference": pcm()})
+        self.assertEqual(manifest.read_bytes(), original)
+        fields["reference_text"] = text.replace("[whispers]", "[shouts]")
+        manifest.write_text(json.dumps(fields), encoding="utf8")
+        self.assertEqual(self.invalid("Hi!", "--profile", str(self.profile))["field"], "profile")
+
+    def test_sidecar_write_failure_removes_incomplete_profile(self):
+        original = Path.open
+
+        def failing_open(path, *args, **kwargs):
+            if path.name == "sources.json":
+                raise OSError("Test write failure")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", failing_open):
+            self.create(*self.ref, expected=5)
+        self.assertFalse(self.profile.exists())
 
     def test_voice_profile_language_and_conflicts(self):
         self.create(*self.ref[:-1], "Hello.", "--language", "en")
@@ -184,9 +229,11 @@ class SpeechTests(unittest.TestCase):
             )],
         ]:
             manifest.write_bytes(changed)
-            self.invalid(*opts)
+            self.assertEqual(self.invalid(*opts)["field"], "profile")
         manifest.write_text(json.dumps(original), encoding="utf-8")
         wav = self.profile / "reference.wav"
+        wav.write_bytes(b"invalid")
+        self.assertEqual(self.invalid(*opts)["field"], "profile")
         wav.write_bytes(pcm(channels=2))
         self.invalid(*opts)
         wav.unlink()
@@ -258,9 +305,38 @@ class SpeechTests(unittest.TestCase):
             ("오지[shouts]마[gasps]!", "오지 마!"),
             ("Wait, [whispers]listen.", "Wait, listen."),
             ("Wait!\n[whispers]  Listen.", "Wait! Listen."),
+            ('"[whispers] 조용히 따라와. [sigh]"', '"조용히 따라와."'),
+            ("“ [whispers] 조용히 따라와 [sigh] ”", "“조용히 따라와”"),
+            ("( [pause] Hello [sigh] )", "(Hello)"),
+            ('"Wait!" [sigh] "Stay here."', '"Wait!" "Stay here."'),
+            ('She said, "[whispers] Wait [pause]" and left.', 'She said, "Wait" and left.'),
         ]:
             self.assertEqual(spoken_words(text), expected)
             self.assertEqual(self.check(text)[0]["text"], text)
+
+    def test_cues_before_elisions_and_closing_quotes(self):
+        for word in ("’til", "’em", "’90s", "'til"):
+            self.assertEqual(spoken_words("Wait [pause] " + word), "Wait " + word)
+        self.assertEqual(spoken_words("‘Hi [sigh]’, ok"), "‘Hi’, ok")
+        self.assertEqual(spoken_words("‘안녕 [sigh]’이라고"), "‘안녕’이라고")
+
+    def test_short_for_text_mixed_scripts_and_isolated_edges(self):
+        def tone(ms, level=1500):
+            return struct.pack("<hh", level, -level) * (8 * ms)
+
+        def warnings(samples, line="엄마, 나 오늘 혼자 자전거 탔어!"):
+            return take_quality(samples, 16000, line)["warnings"]
+
+        self.assertIn("short_for_text", warnings(tone(40), "Wait right there, 잠깐만!"))
+        self.assertNotIn("short_for_text", warnings(tone(200), "아, OK!"))
+        self.assertNotIn("short_for_text", warnings(tone(200), "오랜만이야!"))
+        self.assertNotIn("short_for_text", warnings(tone(200), "Stay right there!"))
+        pause, noise = bytes(16000 * 2 * 16 // 10), tone(20, 180)
+        self.assertIn("short_for_text", warnings(tone(200) + pause + noise))
+        self.assertIn("short_for_text", warnings(noise + pause + tone(200)))
+        self.assertIn("short_for_text", warnings(tone(210) + pause + noise))
+        self.assertNotIn("short_for_text", warnings(tone(240, 400) + pause + tone(140, 180)))
+        self.assertNotIn("short_for_text", warnings(tone(900, 400)))
 
     def test_gateway_and_client_share_quality_checks(self):
         root = GRAPHS.parents[1]

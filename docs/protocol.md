@@ -23,7 +23,13 @@ older takes. Updating the CLI alone does not update the worker.
 
 For [reference conditioning](../workflows/3d/speech-reference.json),
 `reference` is an uploaded WAV basename. Pair it with `reference_text`
-(1–300 characters of transcript). Both fields must be advertised as STRING
+(1–300 characters of transcript). From CLI 1.18.0 and the matching worker,
+keep square-bracket acting cues out of the reference transcript. Cues remain
+valid in the new line. Use `--direction` for delivery. The client checks
+this before connecting. For compatibility with older clients and manual
+ComfyUI graphs the worker strips valid cues before conditioning and hashing.
+Malformed cues and transcripts without spoken words fail before inference.
+Both fields must be advertised as STRING
 before uploading a voice sample. Accept RIFF WAVE integer PCM, including
 extensible PCM, 1 or 2 channels, 16/24/32 bits, 16000–48000 Hz,
 1–15 seconds and up to 8 MiB. The bridge uses only the configured host.
@@ -32,7 +38,7 @@ The original input and prompt history may remain on that host. The worker
 cleans its temporary reference and embeddings on normal exit, failure or
 cancellation. It publishes the reference hash, never the embedding.
 The updated worker also records `info.reference_text_sha256`, the SHA-256
-of the supplied transcript after stripping outer whitespace and encoding as
+of the spoken transcript after stripping outer whitespace and encoding as
 UTF-8. The receipt omits the reference transcript. Treat the digest as private.
 Both client and worker check for a sustained signal after combining the
 channels to mono. Silence, isolated clicks or opposite-polarity channels
@@ -49,7 +55,7 @@ The digests detect accidental changes. Use profiles from trusted sources.
 
 CLI 1.16.0 adds `voice create DIR --from-takes NEUTRAL.wav STRONG.wav SOFT.wav`.
 It packs three caller-selected, distinct WAVs from separate completed speech
-jobs into the same two-file profile offline. Each file needs its adjacent
+jobs into a reusable profile offline. Each file needs its adjacent
 `receipt.json` and matching size, SHA-256 and take record. The neutral job
 must be unconditioned. Each expression must use that exact neutral WAV
 directly in the same language. A non-stop finish or `generation_limit`
@@ -72,8 +78,19 @@ digest and warnings), `data.seconds` and `data.warnings` with caller state.
 The portable profile needs only `voice.json` and `reference.wav`.
 Both supplied and saved references upload the exact bytes checked locally.
 
+CLI 1.18.0 also writes `sources.json` locally. This optional record has
+`schema_version` 1, `profile_sha256`, `method`, `origin` and a `sources` list.
+A direct import records `import`, `unknown` and the reference WAV digest.
+`from_takes` records `speech_receipts` with each role, job ID, take index,
+WAV digest, reference use and any parent WAV digest. Keep the original
+receipts for an audit. The file is private and is never sent to the worker
+or trusted for loading. Missing metadata on older profiles leaves the
+original source unknown. The location of a file cannot establish its origin.
+
 `speech TEXT --profile DIR` checks the files before connecting, then uploads
 the checked WAV bytes and uses the stored transcript and language. The profile
+loader verifies older manifests against the original transcript, then strips
+valid bracketed cues in memory. It leaves both original files untouched. The profile
 path stays on the client. Manual reference flags and conflicting languages
 fail locally. To audit the input compare the receipt's `info.reference_sha256`
 with the hash returned by `voice create`. This does not measure the similarity
@@ -89,9 +106,12 @@ of low levels near an edge. `peak_at_full_scale`, `near_silent`,
 `generation_limit` and `check_ending` call for review. These checks do not
 verify the words, detect all background noise or trim the take.
 The worker flags `short_for_text` for an implausibly short span between
-active 20 ms blocks. It ignores cues and tests at least six Hangul syllables
-above 20 per second or at least 18 Latin letters above 50 per second.
-The rates are heuristics. Internal pauses count toward the span, and short
+active 20 ms blocks. It ignores cues. For `H` Hangul syllables and `L` Latin
+letters, the check applies when `3H + L >= 18` and flags a span shorter
+than `H/20 + L/50` seconds. When at least three active blocks occur within
+100 ms, the span uses the first and last such groups to ignore isolated
+edge noise. Otherwise it uses all active blocks. These rates are heuristics.
+Internal pauses count toward the span, and short
 interjections have no fixed minimum duration. The gallery supports HEAD
 and single byte ranges on verified audio files for seeking.
 
@@ -109,9 +129,24 @@ lane is available, the gateway rechecks for up to 24 seconds before returning
 a capacity error. It keeps the same request ID and does not replay the POST.
 The worker rechecks memory before synthesis. Same-seed output can vary across execution modes.
 
+Manual graphs without an explicit request ID still run on the main ComfyUI
+worker. A conflicting job waits up to 180 seconds for the physical GPU lock,
+checking for cancellation and rechecking policy after waiting. Speech holds
+that lock exclusively. Other bridge jobs use a shared lock.
+
+After an ambiguous upstream HTTP 5xx response, the gateway retains the
+reserved ID for lookup. A pending job older than five seconds that is absent
+from two complete queue snapshots can become `failed` while other jobs run.
+Requests being forwarded are protected. Startup and unrecognized queue data
+defer this decision. A dead worker's unfinished reservations are failed
+individually. If the main worker dies, new work waits for recovery while
+healthy siblings finish. A failed initial status write releases the empty
+job directory for recovery. No request is automatically submitted again.
+
 The [worker patch](speech.patch) is for an existing compatible Linux gateway.
 Deploy `speech_quality.py` alongside `speech_worker.py` and restart the
-gateway while idle to load the scheduler changes. Keep the shared checks in
+gateway while idle to load the scheduler changes. Run `python check_speech.py`
+and `python check_queue.py` in the gateway environment. Keep the shared checks in
 the patch identical to `comfy_bridge/speech_quality.py`.
 Review it against the deployed version before use. The worker expects FFmpeg
 with libvorbis, CUDA, and an audio.cpp build with the ZONOS3-Small family,
@@ -454,11 +489,18 @@ inspect `data.submitted` separately.
 | Value | Meaning and recovery |
 | --- | --- |
 | `false` | This invocation stopped before `POST /api/prompt`. A file upload may have occurred. Correct the reported problem. An earlier job with the same ID may still exist, so follow any ID recovery instructions. |
-| `true` | The gateway accepted the task and waiting or fetching failed. Recover with `fetch` and the returned ID. The CLI disables submission retries. |
+| `true` | The gateway registered the ID. Use `status` for a confirmed failure or `fetch` to recover results after a wait or transfer error. The CLI disables submission retries. |
 | Absent | No such assurance. For `SUBMISSION_UNKNOWN` or `JOB_EXISTS`, query the ID before considering another submission. Never default a missing field to `false`. |
 
 Passive commands such as `status` and `fetch` omit this flag. A parser error
 before a task is identified also omits it.
+
+After an HTTP server error from prompt submission, the CLI makes one passive
+lookup. Only a matching ID and task with a terminal `failed` record qualify
+as `JOB_FAILED`. An inconclusive lookup returns `SUBMISSION_UNKNOWN`.
+After a timeout, the fetch hint keeps a custom `--out` in PowerShell or POSIX
+shell syntax. For unusual quoting or control characters it uses `DIR`.
+Reuse the caller's original options when building a recovery command.
 
 `--timeout` limits polling for job completion, including a zero-second one-shot check. It defaults to 600 seconds for task commands and 3600 for fetch. Connection setup, GPU wait and file transfer have separate timeouts. `--gpu-wait` retries a busy preparation request before submission. It defaults to zero.
 

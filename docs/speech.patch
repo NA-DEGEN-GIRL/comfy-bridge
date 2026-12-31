@@ -2,7 +2,8 @@ Local speech support for an existing Comfy3D gateway (base workflow 20261227.1)
 
 Read docs/protocol.md for the host prerequisites. From a staging copy of the
 gateway, run git apply --check followed by git apply with this patch. Run
-python check_speech.py in the gateway environment to test without a GPU.
+python check_speech.py and python check_queue.py in the gateway environment
+to test without a GPU.
 The standalone client installer never modifies a gateway.
 
 --- a/backend.py
@@ -14,7 +15,52 @@ The standalone client installer never modifies a gateway.
 +KINDS = ("trellis", "multiview", "kimodo", "gemx", "transition", "rig", "views", "segment", "speech")
  FACE_PRESETS = {"preview": 6000, "low": 6000, "medium": 15000,
                  "high": 30000, "max": 50000, "source": 300000}
-@@ -334,5 +334,7 @@
+@@ -59,4 +59,44 @@
+         raise ValueError("Expected a 32-character Comfy3D job ID")
+     return x
++
++
++def publish_claim(receipt, ticket):
++    """Publish the first status or release our newly created empty claim."""
++    try:
++        write(receipt, ticket)
++    except OSError:
++        # A failed first write (e.g. ENOSPC) must not look like a worker
++        # that is just about to start. Never remove an existing status.
++        try:
++            receipt.with_suffix(".part").unlink(missing_ok=True)
++            receipt.parent.rmdir()
++        except OSError:
++            pass
++        raise
++
++
++def interrupt_job(pending, jobs, message, *, stopped=False):
++    """Claim a dropped ID or finalize a known dead worker's unfinished receipt."""
++    receipt = jobs / valid_id(pending.stem) / "status.json"
++    publish = write
++    if receipt.is_file():
++        data = read(receipt)
++        if not stopped or data.get("status") != "running":
++            pending.unlink(missing_ok=True)
++            return
++    elif pending.is_file():
++        data = read(pending)
++        try:
++            # execute() claims the same directory before publishing its first status.
++            receipt.parent.mkdir(parents=True)
++            publish = publish_claim
++        except FileExistsError:
++            if not stopped:
++                return
++    else:
++        return
++    data.update(status="failed", error="Interrupted", error_message=message, finished=time.time())
++    publish(receipt, data)
++    pending.unlink(missing_ok=True)
+
+
+@@ -334,5 +374,7 @@
                   "ComfyUI/comfy_extras/nodes_ultratex.py",
                   "rig_v2.py", "weight_transfer.py", "vendor/SkinTokens/src/rig_package/parser/bpy.py",
 -                 "parts_v2.py", "native.py",
@@ -23,41 +69,72 @@ The standalone client installer never modifies a gateway.
 +                 "vendor/zonos3-small/weights.sha256",
                   "gear_shape.py", "shape_glb.py", "shape_parts.py",
                   "ComfyUI/comfy_extras/nodes_trellis2.py", "ComfyUI/comfy_extras/nodes_mesh_postprocess.py",
-@@ -341,5 +343,5 @@
+@@ -341,5 +383,5 @@
          path = ROOT / name
          h.update((name + "=" + (sha(path) if path.is_file() else "absent") + "\n").encode())
 -    return "comfy3d-20261227.1+" + h.hexdigest()[:16]
-+    return "comfy3d-20261231.1+" + h.hexdigest()[:16]
++    return "comfy3d-20270101.1+" + h.hexdigest()[:16]
 
 
-@@ -358,4 +360,5 @@
+@@ -355,11 +397,29 @@
+
+
++def acquire_lane(guard, kind, check, timeout=180):
++    """Serialize speech with manual graphs on the same card. Return whether we waited."""
++    access = fcntl.LOCK_EX if kind == "speech" else fcntl.LOCK_SH
++    deadline = time.monotonic() + timeout
++    waited = False
++    while True:
++        check()
++        try:
++            fcntl.flock(guard, access | fcntl.LOCK_NB)
++            return waited
++        except BlockingIOError:
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                raise TimeoutError(f"GPU lane still busy after {timeout} seconds. Retry later.") from None
++            waited = True
++            time.sleep(min(0.4, remaining))
++
++
+ def execute(kind, request_id, params, check=lambda: None):
      if kind not in KINDS:
          raise ValueError("Unknown action")
 +    lane_guard = None
      task = valid_id(request_id or uuid.uuid4().hex)
      job = WORK / task
-@@ -382,4 +385,13 @@
+     public = OUT / task
+-    job.mkdir(parents=True, exist_ok=False)
+     ticket = {"id": task, "task": kind, "status": "running", "started": time.time(),
+               "info": {"workflow_version": workflow_version()}}
+@@ -371,5 +431,6 @@
+     except (OSError, KeyError, TypeError, ValueError):
+         pass  # Manual ComfyUI execution has no gateway reservation.
+-    write(job / "status.json", ticket)
++    job.mkdir(parents=True, exist_ok=False)
++    publish_claim(job / "status.json", ticket)
+     try:
+         if os.environ.get("BRIDGE_WORKER_UUID"):
+@@ -382,4 +443,11 @@
          if os.environ.get("CUDA_VISIBLE_DEVICES") != uid:
              raise RuntimeError("Active device differs from the allowed GPU. Retry after idle shutdown.")
 +        # Manual graphs can bypass pool.assign. Never overlap a voice session
 +        # with a second bridge job on the same physical card.
 +        if os.environ.get("BRIDGE_WORKER_UUID"):
 +            lane_guard = (LOCKS / (uid + ".speech.lock")).open("a")
-+            access = fcntl.LOCK_EX if kind == "speech" else fcntl.LOCK_SH
-+            try:
-+                fcntl.flock(lane_guard, access | fcntl.LOCK_NB)
-+            except BlockingIOError:
-+                raise RuntimeError("Speech requires an exclusive GPU lane. Retry after the current job.") from None
++            if acquire_lane(lane_guard, kind, check):
++                # An unrelated application or the operator may have changed GPU availability.
++                policy, uid, device = worker_policy(uid)
          engine = kind
          if kind=="transition":engine=params.get("engine",kind)
-@@ -440,5 +452,5 @@
+@@ -440,5 +508,5 @@
                      warnings.append("GLB size cap required additional UV-aware simplification. Inspect silhouettes and thin structures.")
                  info.setdefault("warnings", []).extend(warnings)
 -        info["options"]={k:v for k,v in params.items() if k not in ("front","back","left","right","file","parts")}
 +        info["options"]={k:v for k,v in params.items() if k not in ("front","back","left","right","file","parts","reference","reference_text")}
          if kind=="transition" and params.get("engine")=="motionbricks":
              for unused in ("seconds","prompt","seed"):info["options"].pop(unused,None)
-@@ -495,7 +507,13 @@
+@@ -495,7 +563,13 @@
          write(job / "status.json", ticket)
          raise
 +    finally:
@@ -93,14 +170,56 @@ The standalone client installer never modifies a gateway.
      class Worker:
 --- a/gateway.py
 +++ b/gateway.py
-@@ -17,5 +17,5 @@
- from backend import FILE, OUT, TASK_RE, WORK, read, valid_id, write
+@@ -15,7 +15,7 @@
+ import aiohttp
+ from aiohttp import WSMsgType, web
+-from backend import FILE, OUT, TASK_RE, WORK, read, valid_id, write
++from backend import FILE, OUT, TASK_RE, WORK, interrupt_job, read, valid_id, write
  from gpu import ROOT, configure, lease, resolve, selection_lock
 -from pool import pool
 +from pool import SpeechCapacityBusy, SpeechCapacityUnavailable, pool
  from yarl import URL
 
-@@ -385,4 +385,17 @@
+@@ -44,4 +44,5 @@
+ proc = guard = session = None
+ clients = 0
++forwarding = set()
+ last = 0
+ mutex = asyncio.Lock()
+@@ -111,15 +112,9 @@
+     for path in PENDING.glob("*.json"):
+         if TASK_RE.fullmatch(path.stem):
+-            fail_pending(path, "ComfyUI stopped before the queued job started.")
++            interrupt_job(path, WORK, "ComfyUI stopped before the queued job started.", stopped=True)
+
+
+ def fail_pending(path, message):
+-    receipt = WORK / valid_id(path.stem) / "status.json"
+-    if not receipt.parent.exists():
+-        data = read(path)
+-        data.update(status="failed", error="Interrupted", error_message=message, finished=time.time())
+-        receipt.parent.mkdir(exist_ok=True)
+-        write(receipt, data)
+-    path.unlink(missing_ok=True)
++    interrupt_job(path, WORK, message)
+
+
+@@ -158,8 +153,11 @@
+     global proc, guard, last
+     async with mutex:
+-        if proc and proc.returncode is None:
+-            if not pool.changed():
++        if proc:
++            dead = proc.returncode is not None
++            if not dead and not pool.changed():
+                 return
+-            if clients>1 or pool.route_lock.locked():
++            # On primary failure, requests waiting at this mutex must not
++            # prevent recovery. Healthy siblings and in-flight posts still do.
++            if (not dead and clients > 1) or forwarding or pool.route_lock.locked():
+                 raise BlockingIOError("Finishing active jobs")
+             q=await pool.queues(session)
+@@ -385,4 +383,17 @@
 
 
 +async def assign_worker(rid, task, wait_seconds=24):
@@ -118,7 +237,22 @@ The standalone client installer never modifies a gateway.
 +
  async def proxy(request, path):
      headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
-@@ -402,5 +415,8 @@
+@@ -399,8 +410,23 @@
+         except (ValueError, AttributeError):
+             raise web.HTTPBadRequest(text="Invalid prompt")
++    if pending is None:
++        return await forward(request, headers, data, None)
++    # Keep this ID protected from reserve() through assignment and the entire
++    # upstream exchange, even if it outlasts the queue grace period.
++    forwarding.add(pending.stem)
++    try:
++        return await forward(request, headers, data, pending)
++    finally:
++        forwarding.discard(pending.stem)
++
++
++async def forward(request, headers, data, pending):
+     origin=ORIGIN
      if pending:
          try:
 -            origin=await pool.assign(pending.stem,session)
@@ -128,10 +262,112 @@ The standalone client installer never modifies a gateway.
 +            raise web.HTTPServiceUnavailable(text=str(exc))
          except (OSError,ValueError,RuntimeError,TimeoutError,aiohttp.ClientError) as exc:
              print("Worker selection failed:",type(exc).__name__,str(exc)[:140],flush=True)
+@@ -411,5 +437,7 @@
+         request.method, url, headers=headers, data=data, allow_redirects=False
+     ) as resp:
+-        if pending and resp.status != 200:
++        # Only an explicit client error rejects a prompt. A 5xx response can arrive
++        # after enqueueing. Keep the ID queryable until queue reconciliation.
++        if pending and 400 <= resp.status < 500:
+             pending.unlink(missing_ok=True)
+         out = web.StreamResponse(status=resp.status)
+@@ -481,35 +509,77 @@
+
+
++def queued_requests(queue):
++    """Read ComfyUI graph IDs from a complete snapshot, or defer on unknown shapes."""
++    ids = set()
++    for key in ("queue_running", "queue_pending"):
++        for item in queue[key]:
++            # Pool.queues also uses a sentinel while a worker is starting.
++            if not isinstance(item, (list, tuple)) or len(item) < 3 or not isinstance(item[2], dict):
++                return None
++            for node in item[2].values():
++                if not isinstance(node, dict) or not isinstance(node.get("class_type"), str):
++                    return None
++                if node["class_type"].startswith("Comfy3D_"):
++                    inputs = node.get("inputs")
++                    if not isinstance(inputs, dict):
++                        return None
++                    rid = inputs.get("request_id", "")
++                    if not isinstance(rid, str):
++                        return None
++                    if rid:
++                        ids.add(rid)
++    return ids
++
++
++def reconcile(queue, previous, protected):
++    """Require two complete observations after a grace period before claiming a lost ID."""
++    active = queued_requests(queue)
++    missing = set()
++    for path in PENDING.glob("*.json"):
++        if not TASK_RE.fullmatch(path.stem):
++            continue
++        if (WORK / path.stem / "status.json").is_file():
++            path.unlink(missing_ok=True)
++        elif (active is not None and path.stem not in active and path.stem not in protected
++              and time.time() - path.stat().st_mtime > 5):
++            if path.stem in previous:
++                fail_pending(path, "The job was cancelled or left the queue before starting.")
++            else:
++                missing.add(path.stem)
++    if previous:
++        pool.tidy()
++    return missing
++
++
+ async def reap():
+     global last
+     unresponsive_since = None
++    missing = set()
+     while True:
+         await asyncio.sleep(5)
+         async with mutex:
+             try:
+-                if proc and proc.returncode is not None:
+-                    await stop()
+                 if not proc:
+                     unresponsive_since = None
++                    missing.clear()
+                     continue
+-                if clients:
+-                    continue
++                protected = forwarding.copy()
+                 queue = await pool.queues(session)
+                 unresponsive_since = None
+-                pending = list(PENDING.glob("*.json"))
+-                for p in pending:
+-                    if (WORK / p.stem / "status.json").is_file():
+-                        p.unlink(missing_ok=True)
++                # A busy or waiting HTTP client must not prevent recovery on
++                # another lane. Exclude submissions on either side of the poll.
++                missing = reconcile(queue, missing, protected | forwarding)
+                 if queue["queue_running"] or queue["queue_pending"]:
+                     last = time.monotonic()
+                     continue
+-                if clients:
++                dead = proc.returncode is not None
++                if missing or forwarding or pool.route_lock.locked():
+                     continue
+-                for p in pending:
+-                    if p.exists() and time.time() - p.stat().st_mtime > 5:
+-                        fail_pending(p, "The job was cancelled or left the queue before starting.")
+-                if time.monotonic() - last > IDLE or pool.changed():
++                if dead and not any(lane["ids"] for lane in pool.lanes):
++                    await stop()
++                elif not dead and not clients and (time.monotonic() - last > IDLE or pool.changed()):
+                     await stop()
+             except (ValueError, OSError, KeyError, aiohttp.ClientError) as exc:
++                missing.clear()
+                 if unresponsive_since is None:
+                     print("Queue health check failed:", type(exc).__name__, flush=True)
 --- a/pool.py
 +++ b/pool.py
-@@ -5,8 +5,19 @@
+@@ -4,9 +4,27 @@
+ import aiohttp
  import poolctl as ctl
++from backend import interrupt_job
  from gpu import ROOT,lease,configure,selection_lock
 +
 +
@@ -143,6 +379,12 @@ The standalone client installer never modifies a gateway.
 +    """The selected GPUs cannot host the speech model."""
 +
 +
++def worker_failed(lane):
++    boot = lane["boot"]
++    return ((lane["proc"] is not None and lane["proc"].returncode is not None)
++            or (boot is not None and boot.done() and (boot.cancelled() or boot.exception() is not None)))
++
++
  class Pool:
      def __init__(self):
          self.reset()
@@ -150,9 +392,19 @@ The standalone client installer never modifies a gateway.
 +        self.speech_ids=set()
          self.revision=None;self.lanes=[];self.holders={};self.route_lock=asyncio.Lock();self.blocked=False
      def changed(self):
-@@ -71,15 +82,32 @@
+@@ -68,18 +86,40 @@
+         change=False
+         for lane in self.lanes:
++            dead = worker_failed(lane)
+             for rid in list(lane["ids"]):
                  path=ROOT/"runs/jobs"/rid/"status.json"
-                 if (path.exists() and ctl.read(path).get("status") in ('completed','failed')) or (not path.exists() and not (ROOT/'runs/pending'/(rid+'.json')).exists()):
+-                if (path.exists() and ctl.read(path).get("status") in ('completed','failed')) or (not path.exists() and not (ROOT/'runs/pending'/(rid+'.json')).exists()):
++                pending = ROOT / "runs/pending" / (rid + ".json")
++                if dead:
++                    # Restrict recovery to this worker's reservations, even if a
++                    # sibling is busy. Keep the dead lane disabled until reset.
++                    interrupt_job(pending, ROOT / "runs/jobs", "Assigned ComfyUI worker stopped.", stopped=True)
++                if (path.exists() and ctl.read(path).get("status") in ('completed','failed')) or (not path.exists() and not pending.exists()):
 +                    self.speech_ids.discard(rid)
                      lane['ids'].discard(rid);change=True
          if change:self.record()
@@ -172,8 +424,9 @@ The standalone client installer never modifies a gateway.
 +            else:
 +                free={uid:int(v) for uid,v in await asyncio.to_thread(ctl.smi,'gpu=uuid,memory.free')}
              def eligible(l):
-                 if l['uid'] in other or (l['proc'] and l['proc'].returncode is not None):return False
-                 if l['boot'] and l['boot'].done() and l['boot'].exception():return False
+-                if l['uid'] in other or (l['proc'] and l['proc'].returncode is not None):return False
+-                if l['boot'] and l['boot'].done() and l['boot'].exception():return False
++                if l['uid'] in other or worker_failed(l):return False
 +                # A busy lane can free memory before the speech job runs. An idle one cannot.
 +                if kind == "speech" and (l["uid"] not in free or
 +                                         (not l["ids"] and free[l["uid"]] < HYBRID_MIB)):
@@ -185,7 +438,7 @@ The standalone client installer never modifies a gateway.
 +                    return False
                  # A nearly full card may still queue behind the running job.
                  # Never start a parallel job on the other lane in that case.
-@@ -89,6 +117,17 @@
+@@ -89,6 +129,17 @@
                  return True
              choices=[l for l in self.lanes if eligible(l)]
 -            if not choices:raise BlockingIOError("No available GPU")
@@ -205,9 +458,31 @@ The standalone client installer never modifies a gateway.
 +                lane=min(choices,key=lambda l:(len(l['ids']),l['number'],l['port']))
              lane['ids'].add(rid);self.record()
              if not lane['proc'] and lane['boot'] is None:
+@@ -102,16 +153,11 @@
+             if l['boot'] and not l['boot'].done():
+                 merged['queue_pending'].append(True);continue
+-            if l['boot'] and l['boot'].done() and l['boot'].exception():continue
+-            if not l['proc']:continue
+-            if l['proc'].returncode is not None:
+-                for rid in list(l['ids']):
+-                    path=ROOT/'runs/jobs'/rid/'status.json'
+-                    if path.exists():
+-                        t=ctl.read(path)
+-                        if t.get('status')=='running':
+-                            from backend import write
+-                            t.update(status="failed",error="Interrupted",error_message="Assigned ComfyUI worker stopped.",finished=time.time());write(path,t)
++            if not l['proc'] or worker_failed(l):
++                if l['ids']:
++                    merged['queue_pending'].append(True)
+                 continue
+             q=await self.queue(l,session)
++            if not isinstance(q, dict) or any(not isinstance(q.get(k), list) for k in merged):
++                raise ValueError("Invalid worker queue response")
+             for k in merged:merged[k].extend(q[k])
+         return merged
 --- /dev/null
 +++ b/speech_worker.py
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,226 @@
 +"""One local ZONOS3-Small Q4 session per line. Return every take, never rank them."""
 +
 +import hashlib
@@ -242,7 +517,11 @@ The standalone client installer never modifies a gateway.
 +    ) or re.search(r"\[\s*(?:speaker|backchannel)(?=\b|[_\d])|<\|", value, re.I):
 +        raise ValueError(f"Invalid {name}. Use a single speaker and up to {limit} characters.")
 +    if spoken:
-+        spoken_words(value)
++        words = spoken_words(value)
++        if name == "reference_text" and "[" in value:
++            # Older clients sent raw profile cues. Condition and hash only
++            # the spoken words, keeping new dialogue and direction intact.
++            return phrase(words, name, limit)
 +    return value.strip()
 +
 +
@@ -432,7 +711,7 @@ The standalone client installer never modifies a gateway.
 +    return files, info
 --- /dev/null
 +++ b/check_speech.py
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,154 @@
 +import asyncio,os,tempfile,unittest,wave
 +from unittest.mock import patch
 +from pathlib import Path
@@ -462,6 +741,18 @@ The standalone client installer never modifies a gateway.
 +        self.assertEqual(batch[0]["options"]["instruction"],
 +                         f"A single voice speaking Korean. {direction} "
 +                         "Clean, dry studio dialogue. One voice only, no music or sound effects.")
++ def test_cues_only_in_dialogue(self):
++    params = dict(text="[calm] Stay here.", direction="[calm] Quietly.", reference="source.wav")
++    for invalid in ("[calm]", "[calm Stay here.", "[speaker:2] Stay here.", "Hi <[calm]|>"):
++        with self.assertRaises(ValueError):
++            s.prepare(dict(params, reference_text=invalid))
++    _, legacy = s.prepare(dict(params, reference_text="[calm] Stay here."))
++    self.assertEqual(legacy, "Stay here.")
++    batch, transcript = s.prepare(dict(params, reference_text="  Stay here.  "))
++    self.assertEqual(transcript, "Stay here.")
++    self.assertEqual(batch[0]["text"], params["text"])
++    self.assertIn(params["direction"], batch[0]["options"]["instruction"])
++    self.assertEqual(s.spoken_words('"[whispers] 조용히 따라와."'), '"조용히 따라와."')
 + def test_bad_params(self):
 +    valid = {"text":"[laughs] 오늘은 내가 쏜다!"}
 +    self.assertEqual([r['seed'] for r in s.prepare(valid)[0]],[42,43,44,45,46])
@@ -514,6 +805,10 @@ The standalone client installer never modifies a gateway.
 +        self.assertEqual(flags(short,'[whispers very softly] Wait!'),[])
 +        self.assertEqual(flags(short,'[기쁜 목소리로] 와!'),[])
 +        self.assertEqual(flags(short*5,'엄마, 나 오늘 혼자 자전거 탔어!'),[])
++        mixed = b'\xdc\x05\x24\xfa' * 882
++        tail = b'\xb4\x00\x4c\xff' * 441
++        self.assertIn('short_for_text',flags(mixed,'Wait right there, 잠깐만!'))
++        self.assertIn('short_for_text',flags(mixed*5+bytes(141120)+tail,'엄마, 나 오늘 혼자 자전거 탔어!'))
 + def test_mode(self):
 +    for free,layers in [(49152,0),(28672,20),(41000,20),(28671,None)]:
 +        with patch.dict(os.environ,CUDA_VISIBLE_DEVICES='test'),patch.object(s,'smi',return_value=[['test',free]]),patch.object(Path,'read_text',return_value='MemAvailable: 99999999 kB'):
@@ -572,8 +867,333 @@ The standalone client installer never modifies a gateway.
 +        compile((D/f).read_text(),f,'exec')
 +if __name__=="__main__": unittest.main(verbosity=2)
 --- /dev/null
++++ b/check_queue.py
+@@ -0,0 +1,322 @@
++"""GPU-free regression tests for the Comfy3D gateway, workers and reservations."""
++
++import asyncio
++import contextlib
++import errno
++import fcntl
++import json
++import os
++import tempfile
++import time
++import unittest
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, Mock, patch
++
++import backend
++import gateway as g
++import pool
++import poolctl
++
++
++def graph(rid):
++    return {"1": {"class_type": "Comfy3D_speech", "inputs": {"request_id": rid}}}
++
++
++def snapshot(*running, pending=()):
++    return {"queue_running": list(running), "queue_pending": list(pending)}
++
++
++BUSY = [1, "another-prompt", graph("d" * 32), {}, ["1"]]
++RID = "a" * 32
++
++
++class QueueTests(unittest.IsolatedAsyncioTestCase):
++    def setUp(self):
++        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
++        data = root / "runs"
++        jobs, pending = data / "jobs", data / "pending"
++        jobs.mkdir(parents=True)
++        pending.mkdir()
++        self.enterContext(patch.object(pool, "ROOT", root))
++        self.enterContext(patch.multiple(backend, DATA=data, WORK=jobs, OUT=data / "out", LOCKS=root))
++        self.q = pool.Pool()
++        self.q.record = Mock()
++        self.q.queue = AsyncMock(return_value=snapshot(BUSY))
++        self.q.boot = AsyncMock(side_effect=AssertionError("unexpected worker startup"))
++        self.q.lanes = [dict(uid="fake", port=n, number=n, ids=set(), boot=None,
++                             proc=SimpleNamespace(returncode=None)) for n in (1, 2)]
++        self.enterContext(patch.multiple(g, PENDING=pending, WORK=jobs, clients=0, forwarding=set(), pool=self.q,
++                                         proc=self.q.lanes[0]["proc"], mutex=asyncio.Lock(),
++                                         stop=AsyncMock(side_effect=AssertionError("unexpected shutdown")),
++                                         session=Mock(), last=time.monotonic()))
++        self.enterContext(patch.object(poolctl, "activity", return_value=(set(), set())))
++        self.enterContext(patch.object(poolctl, "smi", return_value=[["fake", 60000]]))
++
++    def reserve(self, rid=RID, lane=1, age=100):
++        path = g.reserve(graph(rid))
++        stamp = time.time() - age
++        os.utime(path, (stamp, stamp))
++        self.q.lanes[lane]["ids"].add(rid)
++        self.q.speech_ids.add(rid)
++        return path
++
++    def status(self, rid=RID):
++        response = g.local_result(SimpleNamespace(method="GET"), "/comfy3d/jobs/" + rid)
++        return json.loads(response.body)["status"]
++
++    async def cycles(self, count):
++        with patch.object(g.asyncio, "sleep", side_effect=[None] * count + [asyncio.CancelledError()]):
++            with self.assertRaises(asyncio.CancelledError):
++                await g.reap()
++
++    async def test_lost_id_reaped_while_sibling_busy(self):
++        path = self.reserve()
++        await self.cycles(2)
++        self.assertFalse(path.exists())
++        self.assertEqual(self.status(), "failed")
++        self.assertFalse(self.q.lanes[1]["ids"] or self.q.speech_ids)
++        self.assertTrue((await self.q.assign("c" * 32, None, "trellis")).endswith(":1"))
++
++    async def test_idle_loss_grace_and_second_observation(self):
++        self.q.queue.return_value = snapshot()
++        self.reserve()
++        self.reserve("b" * 32, age=0)
++        await self.cycles(1)
++        self.assertEqual(self.status(), "queued")
++        await self.cycles(2)
++        self.assertEqual(self.status(), "failed")
++        self.assertEqual(self.status("b" * 32), "queued")
++
++    async def test_real_id_in_either_queue_clears_prior_miss(self):
++        self.reserve()
++        item = [3, "independent-comfy-prompt-id", graph(RID), {}, ["1"]]
++        for visible in (snapshot(item), snapshot(pending=[item])):
++            self.q.queue.side_effect = [snapshot(BUSY), snapshot(), snapshot(), visible, snapshot(BUSY), snapshot()]
++            await self.cycles(3)
++            self.assertEqual(self.status(), "queued")
++            self.assertIn(RID, self.q.speech_ids)
++
++    async def test_defer_for_starting_lane_unknown_shape_or_inflight_client(self):
++        self.reserve()
++        lane = self.q.lanes[1]
++        lane["boot"] = asyncio.get_running_loop().create_future()
++        await self.cycles(3)
++        self.assertEqual(self.status(), "queued")
++        lane["boot"].set_result(None)
++        for unexpected in (True, [], [0, "id", None], [0, "id", {"1": {}}]):
++            self.q.queue.return_value = snapshot(unexpected)
++            await self.cycles(3)
++            self.assertEqual(self.status(), "queued")
++        self.q.queue.return_value = snapshot()
++        g.clients = 1
++        g.forwarding.add(RID)
++        self.reserve("e" * 32)
++        await self.cycles(3)
++        self.assertEqual(self.status(), "queued")
++        self.assertEqual(self.status("e" * 32), "failed")
++        self.q.queue.return_value = {"queue_running": [], "queue_pending": {}}
++        with self.assertRaises(ValueError):
++            await self.q.queues(None)
++
++    async def test_worker_claim_wins_race_and_receipt_is_preserved(self):
++        path = self.reserve()
++        job = g.WORK / RID
++        job.mkdir()
++        await self.cycles(2)
++        self.assertTrue(path.exists())
++        g.write(job / "status.json", {"id": RID, "status": "running"})
++        await self.cycles(2)
++        self.assertFalse(path.exists())
++        self.assertEqual(self.status(), "running")
++        self.assertIn(RID, self.q.speech_ids)
++
++    async def test_first_status_write_failure_releases_claim_for_recovery(self):
++        pending = self.reserve()
++        def full(path, data):
++            path.with_suffix(".part").write_bytes(b"partial")
++            raise OSError(errno.ENOSPC, "test only")
++        with patch.object(backend, "workflow_version", return_value="test"), \
++             patch.object(backend, "write", side_effect=full), self.assertRaises(OSError):
++            backend.execute("speech", RID, {})
++        self.assertFalse((g.WORK / RID).exists())
++        self.assertTrue(pending.exists())
++        await self.cycles(2)
++        self.assertEqual(self.status(), "failed")
++        self.assertFalse(self.q.speech_ids)
++
++    async def test_dead_primary_drains_live_secondary_before_stop(self):
++        self.reserve("b" * 32, lane=0)
++        self.reserve()
++        g.proc.returncode = 1
++        self.q.queue.return_value = snapshot([1, "p", graph(RID)])
++        with self.assertRaises(BlockingIOError):
++            await g.ready()
++        await self.cycles(2)
++        g.stop.assert_not_awaited()
++        self.assertEqual(self.status("b" * 32), "failed")
++        self.assertEqual(self.status(), "queued")
++        job = g.WORK / RID
++        job.mkdir()
++        g.write(job / "status.json", {"id": RID, "status": "completed"})
++        self.q.queue.return_value = snapshot()
++        g.stop.side_effect = None
++        g.clients = 2
++        await self.cycles(1)
++        g.stop.assert_awaited_once()
++        self.assertEqual(self.status(), "completed")
++
++    async def test_dead_primary_recovers_on_demand_despite_waiting_clients(self):
++        g.proc.returncode = 1
++        g.clients = 3
++        self.q.queue.return_value = snapshot()
++        g.forwarding.add(RID)
++        with self.assertRaises(BlockingIOError):
++            await g.ready()
++        await self.cycles(1)
++        g.stop.assert_not_awaited()
++        g.forwarding.clear()
++        g.stop.side_effect = None
++        with patch.object(g, "mounts", side_effect=RuntimeError("restart reached")):
++            with self.assertRaisesRegex(RuntimeError, "restart reached"):
++                await g.ready()
++        g.stop.assert_awaited_once()
++
++    async def test_dead_secondary_fails_only_its_unfinished_jobs(self):
++        for idx, status in enumerate((None, "running", "completed", "failed", "claim")):
++            rid = str(idx) * 32
++            self.reserve(rid)
++            if status:
++                job = g.WORK / rid
++                job.mkdir()
++                if status != "claim":
++                    g.write(job / "status.json", {"id": rid, "status": status})
++        self.reserve("d" * 32, lane=0)
++        self.q.lanes[1]["proc"].returncode = 1
++        await self.q.queues(None)
++        self.assertEqual([self.status(str(i) * 32) for i in range(5)],
++                         ["failed", "failed", "completed", "failed", "failed"])
++        self.assertFalse(self.q.lanes[1]["ids"])
++        self.assertEqual(self.q.speech_ids, {"d" * 32})
++        self.assertEqual(self.status("d" * 32), "queued")
++        self.assertTrue((await self.q.assign("b" * 32, None, "trellis")).endswith(":1"))
++
++    async def test_active_client_does_not_hide_dead_running_worker(self):
++        path = self.reserve()
++        job = g.WORK / RID
++        job.mkdir()
++        g.write(job / "status.json", {"id": RID, "status": "running"})
++        path.unlink()
++        g.clients = 1
++        self.q.lanes[1]["proc"].returncode = 1
++        await self.cycles(1)
++        self.assertEqual(self.status(), "failed")
++        self.assertFalse(self.q.speech_ids)
++        g.stop.assert_not_awaited()
++
++    async def test_cancelled_boot_releases_its_own_ids(self):
++        self.reserve()
++        lane = self.q.lanes[1]
++        lane["proc"] = None
++        lane["boot"] = asyncio.get_running_loop().create_future()
++        lane["boot"].cancel()
++        await self.q.queues(None)
++        self.assertEqual(self.status(), "failed")
++        self.assertFalse(self.q.speech_ids)
++
++    async def test_assignment_wait_protects_only_this_post(self):
++        other = "b" * 32
++        self.reserve(other)
++        g.clients = 1
++        async def blocked(rid, task):
++            path = g.PENDING / (rid + ".json")
++            stamp = time.time() - 60
++            os.utime(path, (stamp, stamp))
++            await self.cycles(3)
++            self.assertEqual(self.status(), "queued")
++            self.assertEqual(self.status(other), "failed")
++            raise pool.SpeechCapacityBusy("No capacity")
++        with self.assertRaises(g.web.HTTPServiceUnavailable):
++            await self.post(RID, 503, assign_side_effect=blocked)
++        self.assertFalse(g.forwarding)
++        self.assertEqual(self.status(), "failed")
++
++    async def post(self, rid, status, assign_side_effect=None):
++        data = json.dumps({"prompt": graph(rid)}).encode()
++        request = SimpleNamespace(method="POST", raw_path="/prompt", can_read_body=False, headers={},
++                                  content_length=len(data), read=AsyncMock(return_value=data))
++        response = Mock(status=status, headers={})
++        response.content.iter_chunked.return_value.__aiter__ = lambda self: empty()
++
++        async def empty():
++            for block in ():
++                yield block
++
++        @contextlib.asynccontextmanager
++        async def reply(*args, **kwargs):
++            yield response
++
++        g.session.request = Mock(side_effect=reply)
++        stream = SimpleNamespace(prepare=AsyncMock(), write_eof=AsyncMock())
++        with patch.object(g, "assign_worker", side_effect=assign_side_effect, return_value="http://127.0.0.1:2") as assign, \
++             patch.object(g.web, "StreamResponse", return_value=stream):
++            await g.proxy(request, "/prompt")
++        g.session.request.assert_called_once()
++        return assign
++
++    async def test_server_error_keeps_id_visible_and_never_replays(self):
++        await self.post(RID, 500)
++        self.assertEqual(self.status(), "queued")
++        with self.assertRaises(g.web.HTTPConflict):
++            g.reserve(graph(RID))
++        self.q.queue.return_value = snapshot(pending=[[0, "comfy-id", graph(RID)]])
++        await self.cycles(3)
++        self.assertEqual(self.status(), "queued")
++        job = g.WORK / RID
++        job.mkdir()
++        g.write(job / "status.json", {"id": RID, "status": "completed"})
++        await self.cycles(1)
++        self.assertEqual(self.status(), "completed")
++        self.assertFalse((g.PENDING / (RID + ".json")).exists())
++
++    async def test_explicit_rejection_and_manual_origin(self):
++        await self.post(RID, 400)
++        with self.assertRaises(g.web.HTTPNotFound):
++            self.status()
++        assign = await self.post("", 200)
++        assign.assert_not_awaited()
++        self.assertEqual(str(g.session.request.call_args.args[1]), g.ORIGIN + "/prompt")
++
++    def test_manual_lock_wait_rechecks_policy_before_dispatch(self):
++        output = backend.LOCKS / "test.png"
++        output.write_bytes(b"test")
++        policy = ({"gpu": [], "threads": 1}, "fake", {"label": "fake", "model": "fake"})
++        with (backend.LOCKS / "fake.speech.lock").open("a") as owner, \
++             patch.dict(os.environ, BRIDGE_WORKER_UUID="fake", BRIDGE_WORKER_LANE="2", CUDA_VISIBLE_DEVICES="fake"), \
++             patch.object(poolctl, "worker_policy", return_value=policy) as validate, \
++             patch.object(backend, "workflow_version", return_value="test"), \
++             patch.object(backend, "permitted"), \
++             patch.object(backend, "dispatch", return_value=([output], {})) as dispatch, \
++             patch.object(backend.time, "sleep", side_effect=lambda delay: fcntl.flock(owner, fcntl.LOCK_UN)) as pause:
++            fcntl.flock(owner, fcntl.LOCK_EX)
++            self.assertEqual(backend.execute("views", RID, {})["status"], "completed")
++            pause.assert_called_once()
++            self.assertEqual(validate.call_count, 2)
++            dispatch.assert_called_once()
++
++    def test_shared_lock_excludes_speech_with_timeout_and_cancellation(self):
++        lock = backend.LOCKS / "test.lock"
++        with lock.open("a") as owner, lock.open("a") as waiter:
++            fcntl.flock(owner, fcntl.LOCK_SH)
++            self.assertFalse(backend.acquire_lane(waiter, "trellis", Mock(), timeout=0))
++            fcntl.flock(waiter, fcntl.LOCK_UN)
++            with self.assertRaises(TimeoutError):
++                backend.acquire_lane(waiter, "speech", Mock(), timeout=0)
++            check = Mock(side_effect=[None, InterruptedError()])
++            with patch.object(backend.time, "sleep"), self.assertRaises(InterruptedError):
++                backend.acquire_lane(waiter, "speech", check)
++            self.assertEqual(check.call_count, 2)
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+--- /dev/null
 +++ b/speech_quality.py
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,116 @@
 +"""Shared, dependency-free speech checks. Keep the gateway patch in sync."""
 +
 +import array
@@ -581,8 +1201,10 @@ The standalone client installer never modifies a gateway.
 +import sys
 +
 +
-+def spoken_words(text):
++def spoken_words(text, *, reference=False):
 +    """Validate single-level cues and remove them without merging adjacent words."""
++    if reference and ("[" in text or "]" in text):
++        raise ValueError("Use only the spoken words for --reference-text. Remove [acting cues].")
 +    cue = r"\[[^\[\]]+\]"
 +    plain = re.sub(cue, "", text)
 +    if "[" in plain or "]" in plain or re.search(r"\[\s*\]", text):
@@ -590,10 +1212,21 @@ The standalone client installer never modifies a gateway.
 +    if not any(char.isalnum() for char in plain):
 +        raise ValueError("Include spoken words outside [acting cues].")
 +
++    opening, closing = "([{“‘«‹「『〈《（", ".,!?;:…。，！？)]}”’»›」』〉》）"
++
 +    def boundary(match):
 +        before = text[:match.start()]
 +        after = text[match.end():]
-+        if not before or not after or after[0] in ".,!?;:…。，！？":
++        if not before or not after or before[-1] in opening:
++            return ""
++        # A leading apostrophe in ’til or ’90s is part of the next word.
++        elision = after.startswith("’") and len(after) > 1 and after[1].isascii() and after[1].isalnum()
++        if after[0] in closing and not elision:
++            return ""
++        # Straight quotes can also close the preceding phrase or open the next.
++        if before[-1] in "\"'" and (len(before) == 1 or before[-2].isspace() or before[-2] in opening):
++            return ""
++        if after[0] in "\"'" and (len(after) == 1 or after[1].isspace() or after[1] in closing):
 +            return ""
 +        if before[-1].isalnum() and after[0].isalnum():
 +            return " "
@@ -657,12 +1290,17 @@ The standalone client installer never modifies a gateway.
 +    if peak < 328 or len(active) < 2:
 +        warnings.append("near_silent")
 +    elif text:
-+        span = (min(len(samples), active[-1] + block) - active[0]) / rate
++        # Ignore isolated edge bursts (even if a click straddles two blocks).
++        # Three active blocks within 100 ms still allow pauses between phrases.
++        runs = [(a, b) for a, b in zip(active, active[2:]) if b - a <= 4 * block]
++        first, last = (runs[0][0], runs[-1][1]) if runs else (active[0], active[-1])
++        span = (min(len(samples), last + block) - first) / rate
 +        spoken = spoken_words(text)
 +        hangul = len(re.findall("[가-힣]", spoken))
 +        latin = len(re.findall("[A-Za-z]", spoken))
-+        # Deliberately generous rates. Short exclamations need no minimum duration.
-+        if (hangul >= 6 and hangul > 20 * span) or (latin >= 18 and latin > 50 * span):
++        # Combine both scripts, preserving the 6-syllable / 18-letter exemptions
++        # and generous rates of 20 syllables or 50 letters per second.
++        if 3 * hangul + latin >= 18 and 5 * hangul + 2 * latin > 100 * span:
 +            warnings.append("short_for_text")
 +    lead = (edges[0] if edges else len(samples)) / rate
 +    tail = max(0, len(samples) - edges[-1] - block) / rate if edges else 0

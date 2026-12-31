@@ -240,22 +240,39 @@ function command(j) {
   if (j.task === "transition") s += " " + p.from_id + " " + p.to_id;
   if (j.task === "segment")
     s += " " + (p.context_id || "VIEWS_ID") + " --parts parts.json";
+  // Mesh receipts include worker defaults even for inactive texture modes.
+  let meshKeys;
+  if (j.task === "trellis" || j.task === "multiview") {
+    meshKeys = ["quality", "faces", "resolution", "seed", "texture", "max_size_mb"];
+    if (j.task === "trellis") meshKeys.push("atlas");
+    else {
+      meshKeys.push("engine");
+      if (p.engine === "pixal3d") meshKeys.push("fov");
+    }
+    if (p.texture === "ultratex")
+      meshKeys.push("texture_refs", "texture_views", "texture_tilt");
+    else if (["auto", "mv-adapter", "mvadapter"].includes(p.texture || "auto"))
+      meshKeys.push("texture_blend", "texture_seam_correction");
+  }
   for (const [key, v] of Object.entries(p)) {
     if (
+      (meshKeys && !meshKeys.includes(key)) ||
       ["context_id", "parts", "from_id", "to_id"].includes(key) ||
       (key === "prompt" && j.task === "kimodo") ||
+      v == null ||
       v === "" ||
       (j.task === "transition" &&
         p.engine === "motionbricks" &&
-        ["seed", "seconds"].includes(key)) ||
-      (key === "fov" && p.engine === "trellis")
+        ["seed", "seconds"].includes(key))
     )
       continue;
     let flag = key.replaceAll("_", "-");
     if (typeof v === "boolean") {
       if (v) s += " --" + flag;
-      else if (j.task === "gemx") s += " --no-" + flag;
-    } else s += " --" + flag + " " + (key === "prompt" ? q(v) : v);
+      else if (j.task === "gemx" || key === "texture_seam_correction")
+        s += " --no-" + flag;
+    } else if (key === "texture_tilt" && v === -1) s += " --texture-tilt auto";
+    else s += " --" + flag + " " + (key === "prompt" ? q(v) : v);
   }
   return s + " --submit-only";
 }

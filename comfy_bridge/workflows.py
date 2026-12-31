@@ -397,7 +397,7 @@ TASKS = {
             },
             "reference_text": {
                 "type": "text", "min_chars": 1, "max_chars": TRANSCRIPT_LIMIT, "default": None,
-                "help": "Exact words in --reference, 1 to 300 characters.",
+                "help": "Exact words in --reference, 1 to 300 characters. Remove [acting cues].",
             },
             "profile": {
                 "type": "directory", "default": None, "client_only": True,
@@ -411,6 +411,7 @@ TASKS = {
             "resident_cuda_free_vram_gib": 48,
             "minimum_available_host_ram_gib": 64,
             "requires_together": ["reference", "reference_text"],
+            "reference_text_allows_cues": False,
             "reference": SPEECH_REFERENCE,
             "take_seed_step": 1,
             "take_seed_modulus": SEED["max"] + 1,
@@ -427,6 +428,7 @@ TASKS = {
                 "new": "Choose one neutral WAV, then request strong and soft lines separately, "
                        "both using that WAV and its spoken text. Keep all three receipts.",
                 "save": "voice create DIR --from-takes NEUTRAL.wav STRONG.wav SOFT.wav",
+                "provenance": "Local sources.json records selected takes or an import of unknown origin.",
                 "target_seconds": [8, 13],
                 "gap_ms": 100,
                 "reuse": "speech TEXT --profile DIR --direction DELIVERY",
@@ -605,7 +607,8 @@ def catalog():
         "submit_options": {
             "--submit-only": "return after acceptance",
             "--request-id": "32 lowercase hex characters",
-            "--gpu-wait": "seconds to retry busy GPU, default 0",
+            "--gpu-wait": "seconds to retry a busy GPU during preparation only, default 0. "
+                          "Worker assignment has a separate server limit. Never replay a submission.",
             "--timeout": "job wait in seconds, default 600 on submit or 3600 on fetch",
             "--out": "local parent directory, default ./comfy-bridge-results",
         },

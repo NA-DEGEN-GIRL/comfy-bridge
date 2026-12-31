@@ -5,8 +5,10 @@ import re
 import sys
 
 
-def spoken_words(text):
+def spoken_words(text, *, reference=False):
     """Validate single-level cues and remove them without merging adjacent words."""
+    if reference and ("[" in text or "]" in text):
+        raise ValueError("Use only the spoken words for --reference-text. Remove [acting cues].")
     cue = r"\[[^\[\]]+\]"
     plain = re.sub(cue, "", text)
     if "[" in plain or "]" in plain or re.search(r"\[\s*\]", text):
@@ -14,10 +16,21 @@ def spoken_words(text):
     if not any(char.isalnum() for char in plain):
         raise ValueError("Include spoken words outside [acting cues].")
 
+    opening, closing = "([{“‘«‹「『〈《（", ".,!?;:…。，！？)]}”’»›」』〉》）"
+
     def boundary(match):
         before = text[:match.start()]
         after = text[match.end():]
-        if not before or not after or after[0] in ".,!?;:…。，！？":
+        if not before or not after or before[-1] in opening:
+            return ""
+        # A leading apostrophe in ’til or ’90s is part of the next word.
+        elision = after.startswith("’") and len(after) > 1 and after[1].isascii() and after[1].isalnum()
+        if after[0] in closing and not elision:
+            return ""
+        # Straight quotes can also close the preceding phrase or open the next.
+        if before[-1] in "\"'" and (len(before) == 1 or before[-2].isspace() or before[-2] in opening):
+            return ""
+        if after[0] in "\"'" and (len(after) == 1 or after[1].isspace() or after[1] in closing):
             return ""
         if before[-1].isalnum() and after[0].isalnum():
             return " "
@@ -81,12 +94,17 @@ def take_quality(pcm, rate, text):
     if peak < 328 or len(active) < 2:
         warnings.append("near_silent")
     elif text:
-        span = (min(len(samples), active[-1] + block) - active[0]) / rate
+        # Ignore isolated edge bursts (even if a click straddles two blocks).
+        # Three active blocks within 100 ms still allow pauses between phrases.
+        runs = [(a, b) for a, b in zip(active, active[2:]) if b - a <= 4 * block]
+        first, last = (runs[0][0], runs[-1][1]) if runs else (active[0], active[-1])
+        span = (min(len(samples), last + block) - first) / rate
         spoken = spoken_words(text)
         hangul = len(re.findall("[가-힣]", spoken))
         latin = len(re.findall("[A-Za-z]", spoken))
-        # Deliberately generous rates. Short exclamations need no minimum duration.
-        if (hangul >= 6 and hangul > 20 * span) or (latin >= 18 and latin > 50 * span):
+        # Combine both scripts, preserving the 6-syllable / 18-letter exemptions
+        # and generous rates of 20 syllables or 50 letters per second.
+        if 3 * hangul + latin >= 18 and 5 * hangul + 2 * latin > 100 * span:
             warnings.append("short_for_text")
     lead = (edges[0] if edges else len(samples)) / rate
     tail = max(0, len(samples) - edges[-1] - block) / rate if edges else 0

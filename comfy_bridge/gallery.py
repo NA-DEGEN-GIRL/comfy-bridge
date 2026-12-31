@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import socket
 import tarfile
 import tempfile
 import threading
@@ -205,6 +206,14 @@ def scan(root):
 class GalleryServer(ThreadingHTTPServer):
     # A browser may request several dozen thumbnails while opening a pair of meshes.
     request_queue_size = 64
+    # Windows SO_REUSEADDR can route requests to a different results folder.
+    allow_reuse_address = os.name != "nt"
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if os.name == "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def _byte_range(value, size):

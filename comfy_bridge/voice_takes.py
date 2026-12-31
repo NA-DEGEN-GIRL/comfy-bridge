@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import wave
 from pathlib import Path
@@ -57,6 +58,14 @@ def _take(name, role, anchor, anchor_text):
         seed = take["seed"]
         if type(seed) is not int or not 0 <= seed < 2**31:
             raise ValueError
+        # Older receipts may lack an explicit index. Check it against the
+        # worker's canonical take name before storing the job/index pair.
+        match = re.fullmatch(r"take-(0[1-9]|10)\.wav", entry["filename"], re.IGNORECASE)
+        if not match:
+            raise ValueError
+        index = take.get("index", int(match[1]))
+        if type(index) is not int or index != int(match[1]):
+            raise ValueError
         check_speech_text("text", text)
         spoken = spoken_words(text)
         if len(text) > TRANSCRIPT_LIMIT:
@@ -84,22 +93,32 @@ def _take(name, role, anchor, anchor_text):
             anchor_text.encode("utf-8")).hexdigest():
         reject("The reference transcript does not match the neutral take's spoken words.")
     try:
-        # A short expression may be under one second. The neutral WAV must stand alone.
-        channels, bits, rate, pcm = _pcm_payload(audio, min_seconds=1 if anchor is None else 0)
+        channels, bits, rate, pcm = _pcm_payload(audio)
         if (channels, bits, rate) != (1, 16, RATE):
             raise ValueError
     except (BridgeError, ValueError):
         reject("Expected an intact 44.1 kHz mono PCM16 speech output.")
+    # A short expression may be under one second. The neutral WAV must stand alone.
+    limits = SPEECH_REFERENCE["seconds"]
+    frames = len(pcm) // 2
+    if anchor is None and not limits["min"] * RATE <= frames <= limits["max"] * RATE:
+        reject("Choose a neutral recording lasting 1-15 seconds so it can serve as a reference.")
+    if frames > limits["max"] * RATE:
+        reject("Choose a shorter expression. The complete profile must fit within 15 seconds.")
     # Older receipts have no duration sanity check. Inspect the verified bytes as well.
     flags = set(warnings).union(take_quality(pcm, rate, spoken)["warnings"])
     if "near_silent" in flags:
         reject("The recording is nearly silent. Choose an audible take.")
     if "short_for_text" in flags:
         reject("The recording is too short for its words. Check for missing speech and choose another take.")
-    return pcm, spoken, {
-        "role": role, "job": receipt["id"], "wav": entry["filename"], "seed": seed,
+    selected = {
+        "role": role, "job": receipt["id"], "index": index, "wav": entry["filename"], "seed": seed,
+        "reference_used": used,
         "sha256": digest, "language": info["language"], "warnings": warnings,
     }
+    if used:
+        selected["reference_sha256"] = source
+    return pcm, spoken, selected
 
 
 def assemble(names):

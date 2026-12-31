@@ -42,8 +42,9 @@ comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --r
 - The updated worker adds no age or regional accent. Put those requests
   in `--direction`. Leave `--voice` at `any` to avoid a gender hint when
   reusing a voice. Inspect `info.sampling.instruction` for the actual prompt.
-- Use an existing profile or permitted WAV with its exact spoken transcript
-  directly. To keep a supplied recording unchanged, optionally run
+- Use an existing profile or permitted WAV with its exact spoken transcript.
+  Remove `[acting cues]` from `--reference-text`. Use cues in the new line or
+  describe delivery in `--direction`. To save a supplied recording, optionally run
   `comfy-bridge voice create ./voices/aria --reference clip.wav --reference-text "여기서 기다려."`.
   Use `--language en` at creation for English. A one-off line needs no profile.
 - For a new recurring character, describe the voice in `--direction` on an
@@ -58,8 +59,10 @@ comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --r
 - Keep the profile directory private and map the character ID to it in caller
   state. Use `comfy-bridge speech "다시 만났네." --profile ./voices/aria --direction "작게 속삭인다." --submit-only`.
   Reuse the original profile across all lines. Avoid chaining generated takes.
-  Never silently omit a missing profile. On another client copy both files
-  together. The selected recording stays constant but the delivery and
+  Never silently omit a missing profile. Copy the folder to preserve local
+  `sources.json` provenance when present. Direct imports have unknown origin.
+  Keep the original receipts. Only `voice.json` and `reference.wav` are needed
+  for reuse. The selected recording stays constant but the delivery and
   perceived voice can drift. Check representative quiet and loud scenes.
 - For a one-off reference use both manual reference flags without `--profile`.
   Verify `info.reference_used` and compare `info.reference_sha256` with the

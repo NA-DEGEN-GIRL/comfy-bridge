@@ -86,13 +86,24 @@ class SelectedTakesTests(unittest.TestCase):
         self.receipts[1]["info"]["takes"][0]["warnings"] = ["peak_at_full_scale"]
         self.write_receipt(1)
         data = self.create()["data"]
-        self.assertEqual({p.name for p in self.dest.iterdir()}, {"reference.wav", "voice.json"})
+        self.assertEqual({p.name for p in self.dest.iterdir()}, {"reference.wav", "voice.json", "sources.json"})
         self.assertEqual((data["seconds"], data["warnings"]), (9.2, []))
         self.assertEqual([s["role"] for s in data["sources"]], ["neutral", "strong", "soft"])
         self.assertEqual([s["seed"] for s in data["sources"]], [42, 43, 44])
         self.assertEqual([s["job"] for s in data["sources"]], [p.parent.name for p in self.paths])
         self.assertEqual([s["sha256"] for s in data["sources"]], [digest(p.read_bytes()) for p in self.paths])
         self.assertEqual(data["sources"][1]["warnings"], ["peak_at_full_scale"])
+        provenance = json.loads((self.dest / "sources.json").read_bytes())
+        self.assertEqual(provenance, {
+            "schema_version": 1, "profile_sha256": data["profile_sha256"],
+            "method": "from_takes", "origin": "speech_receipts",
+            "sources": [
+                {"role": role, "job": path.parent.name, "sha256": digest(path.read_bytes()), "index": 2,
+                 "reference_used": i != 0,
+                 **({"reference_sha256": digest(self.paths[0].read_bytes())} if i else {})}
+                for i, (role, path) in enumerate(zip(("neutral", "strong", "soft"), self.paths))
+            ],
+        })
         audio = (self.dest / "reference.wav").read_bytes()
         self.assertEqual(data["reference_sha256"], digest(audio))
         with wave.open(io.BytesIO(audio), "rb") as clip:
@@ -104,6 +115,32 @@ class SelectedTakesTests(unittest.TestCase):
         self.assertEqual(uploads, {"reference": audio})
         self.create(expected=2)
         self.assertEqual((self.dest / "reference.wav").read_bytes(), audio)
+
+    def test_legacy_take_index_and_optional_provenance(self):
+        del self.receipts[0]["info"]["takes"][0]["index"]
+        self.write_receipt(0)
+        self.create()
+        sidecar = self.dest / "sources.json"
+        self.assertEqual(json.loads(sidecar.read_bytes())["sources"][0]["index"], 2)
+        sidecar.write_bytes(b"untrusted")
+        params, uploads, _ = preflight(parser().parse_args(["speech", "Again.", "--profile", str(self.dest)]))
+        self.assertEqual(params["reference_text"], "Stay here. Wait! I know.")
+        self.assertEqual(uploads, {"reference": (self.dest / "reference.wav").read_bytes()})
+
+    def test_duration_guidance_distinct_from_format(self):
+        for frames in (RATE * 8 // 10, 15 * RATE + 1):
+            self.frames[0] = frames
+            self.record(0)
+            error = self.reject()
+            self.assertEqual(error["field"], "from_takes")
+            self.assertIn("1-15 seconds", error["message"])
+        self.record(0, rate=16000)
+        self.assertIn("44.1 kHz", self.reject()["message"])
+        self.frames[1] = 15 * RATE + 1
+        self.frames[0] = 3 * RATE
+        for i in range(3):
+            self.record(i)
+        self.assertIn("15 seconds", self.reject()["message"])
 
     def test_boundaries_include_gaps_and_spaces(self):
         self.frames[2] = 9 * RATE - 8820 + 1
@@ -156,6 +193,26 @@ class SelectedTakesTests(unittest.TestCase):
         self.write_receipt(1)
         self.create()
 
+    def test_quoted_neutral_cue_and_matching_transcript(self):
+        self.lines[0] = '"[calm] Stay here."'
+        self.record(0)
+        for i in (1, 2):
+            self.receipts[i]["info"]["reference_text_sha256"] = digest(b'"Stay here."')
+            self.write_receipt(i)
+        self.create()
+        fields = json.loads((self.dest / "voice.json").read_bytes())
+        self.assertEqual(fields["reference_text"], '"Stay here." Wait! I know.')
+
+    def test_neutral_cue_before_elision_matches_spoken_transcript(self):
+        self.lines[0] = "Wait [pause] ’til dawn."
+        self.record(0)
+        for i in (1, 2):
+            self.receipts[i]["info"]["reference_text_sha256"] = digest("Wait ’til dawn.".encode())
+            self.write_receipt(i)
+        self.create()
+        fields = json.loads((self.dest / "voice.json").read_bytes())
+        self.assertEqual(fields["reference_text"], "Wait ’til dawn. Wait! I know.")
+
     def test_block_silent_and_short_expressions_even_with_legacy_receipts(self):
         original = self.paths[1].read_bytes()
         self.record(1, audio=original[:44] + bytes(len(original)-44))
@@ -205,6 +262,7 @@ class SelectedTakesTests(unittest.TestCase):
             (1, "job", {"status": "failed"}), (1, "job", {"task": "rig"}),
             (2, "take", {"warnings": ["generation_limit"]}), (2, "take", {"finish_reason": "length"}),
             (1, "take", {"seed": True}), (1, "take", {"wav": "other.wav"}),
+            (0, "take", {"index": True}), (1, "take", {"index": 5}),
             (1, "file", {"bytes": 1}), (1, "file", {"sha256": "0" * 64}),
         ]:
             with self.subTest(section=section, changes=changes):

@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import socket
 import subprocess
 import tempfile
@@ -428,6 +429,57 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(result["data"], {"submitted": False})
         self.assertTrue(result["error"]["retryable"])
         self.assertTrue(all(method == "GET" for method, _, _ in self.server.calls))
+
+    def test_timeout_hint_retains_output_folder_on_submit_and_fetch(self):
+        folder = "./배역 O'Brien & $cost"
+        with patch("comfy_bridge.jobs.lookup", return_value={"id": RID, "status": "running"}):
+            for command in (("kimodo", "walk", "--request-id", RID), ("fetch", RID)):
+                result = self.call(*command, "--out", folder, "--timeout", "0", expected=4)
+                self.assertEqual(result["error"]["code"], "WAIT_TIMEOUT")
+                hint = result["error"]["next_command"]
+                if os.name == "nt":
+                    self.assertEqual(hint, "comfy-bridge fetch " + RID + " --out './배역 O''Brien & $cost'")
+                else:
+                    self.assertEqual(shlex.split(hint), ["comfy-bridge", "fetch", RID, "--out", folder])
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
+
+    def test_prompt_5xx_passive_check_does_not_replay(self):
+        # The ID can be reserved and failed by the gateway before it returns 503.
+        failed = dict(receipt(), status="failed", error_message="No eligible GPU.")
+        for record, expected in (
+            (failed, "JOB_FAILED"),
+            (None, "SUBMISSION_UNKNOWN"),
+            (dict(failed, task="rig"), "SUBMISSION_UNKNOWN"),
+            (dict(failed, id="b" * 32), "SUBMISSION_UNKNOWN"),
+            (dict(failed, status="queued"), "SUBMISSION_UNKNOWN"),
+        ):
+            self.server.calls.clear()
+            self.server.job = None
+
+            def unavailable(handler):
+                handler.record()
+                handler.rfile.read(int(handler.headers["Content-Length"]))
+                handler.server.job = record
+                handler.reply(b"capacity exhausted", 503)
+
+            with patch.object(Handler, "do_POST", unavailable):
+                result = self.call("kimodo", "walk", "--request-id", RID, "--submit-only",
+                                   "--gpu-wait", "600", expected=4)
+            self.assertEqual(result["error"]["code"], expected)
+            self.assertFalse(result["error"]["retryable"])
+            self.assertEqual(result["error"]["next_command"], "comfy-bridge status " + RID)
+            if expected == "JOB_FAILED":
+                self.assertEqual(result["data"], {"id": RID, "submitted": True})
+                self.assertEqual(result["error"]["message"], "No eligible GPU.")
+            else:
+                self.assertEqual(result["data"], {"id": RID})
+            self.assertEqual(self.server.calls[-2:], [("POST", "prompt", None), ("GET", "comfy3d/jobs/" + RID, None)])
+            self.assertEqual(sum(method == "POST" for method, _, _ in self.server.calls), 1)
+
+    def test_voice_create_input_help_is_specific(self):
+        result = self.invoke("voice", "create", "missing", "--reference", "none.wav", expected=2)
+        self.assertEqual(result["error"]["next_command"], "comfy-bridge voice create --help")
+        self.assertEqual(self.server.calls, [])
 
     def test_face_options_catalog_and_help(self):
         tasks = self.invoke("capabilities")["data"]["tasks"]

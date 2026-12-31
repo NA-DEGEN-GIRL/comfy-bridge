@@ -69,13 +69,13 @@ def parser():
                'comfy-bridge voice create ./voices/aria --reference take-01.wav --reference-text "안녕."\n'
                'comfy-bridge speech "다시 만났네." --profile ./voices/aria --submit-only',
     )
-    create.add_argument("folder", help="new profile directory for voice.json and reference.wav")
+    create.add_argument("folder", help="new directory for voice.json, reference.wav and local sources.json")
     source = create.add_mutually_exclusive_group(required=True)
     source.add_argument("--reference", help="1-15 second integer PCM WAV up to 8 MiB, copied unchanged")
     source.add_argument("--from-takes", nargs=3, metavar=("NEUTRAL", "STRONG", "SOFT"),
                         help="three selected speech WAVs, each beside its receipt.json. "
                              "Language and words come from the receipts. No generation or ranking.")
-    create.add_argument("--reference-text", help="required with --reference, 1 to 300 spoken characters")
+    create.add_argument("--reference-text", help="required with --reference, 1 to 300 spoken characters, no [acting cues]")
     create.add_argument("--language", choices=LANGUAGES, help="language for --reference (default ko)")
     viewer = subs.add_parser(
         "gallery", parents=[shared], help="read-only, loopback-only results viewer"
@@ -134,7 +134,8 @@ def parser():
             "--gpu-wait",
             type=integer(0, 86400),
             default=0,
-            help="seconds to wait if the selected GPU is busy",
+            help="seconds to retry a busy GPU during preparation only (default 0). "
+                 "Worker assignment has a separate server limit. Submissions are never replayed.",
         )
         add_download(p, timeout=600)
     return root
@@ -205,9 +206,10 @@ def main(argv=None):
     command = getattr(args, "cmd", None)
     if error:
         if error.code == "INVALID_INPUT" and not error.next_command:
+            topic = "voice create" if command == "voice" and args.action == "create" else command
             error.next_command = (
-                f"comfy-bridge {command} --help"
-                if command
+                f"comfy-bridge {topic} --help"
+                if topic
                 else "comfy-bridge capabilities"
             )
         if command in TASKS and not getattr(args, "prompt_attempted", False):

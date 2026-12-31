@@ -475,7 +475,8 @@ comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --r
   for `--direction`. Spell out numbers and abbreviations as spoken. For long
   dialogue, split at natural pauses and check the end of each line.
 - When you have permission to reuse a voice, provide a clean 1–15 second
-  WAV and its exact spoken transcript together. The reference is uploaded
+  WAV and its exact spoken transcript together. Remove `[acting cues]` from
+  `--reference-text`. Cues are still allowed in the new line. The reference is uploaded
   to the configured gateway. See [formats and retention](docs/protocol.md#speech).
 - After fetch, read `receipt.json → info.takes` and use the listed filenames.
   Each take includes a 44.1 kHz mono PCM WAV for editing and an Ogg Vorbis
@@ -518,8 +519,13 @@ Use the neutral words without acting cues as the reference transcript.
 The client rechecks older WAVs for near silence and implausibly short
 speech. If `--from-takes` identifies a problem, audition another take
 for that role. All original candidates remain available in the gallery.
-Keep both `voice.json` and `reference.wav` private. Copy the complete folder
-to reuse it on another client. `speech` checks both files and sends the
+Keep the profile private. New profiles include a local `sources.json`
+with job IDs and take numbers for `--from-takes`. Directly imported recordings
+are marked as having unknown origin. Keep the original receipts. Older profiles
+work without this file. A previous transcript with valid acting cues is checked
+against its original digest and cleaned in memory for reuse.
+Copy the complete folder to another client to keep this history.
+`speech` checks `voice.json` and `reference.wav` and sends the
 reference and transcript to the configured gateway. It inherits the profile
 language. For English, set `--language en` on the original jobs or when
 saving a supplied WAV.
