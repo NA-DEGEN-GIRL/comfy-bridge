@@ -39,6 +39,9 @@ comfy-bridge speech "손을 잡아!" --reference ./voices/JOB_ID/take-02.wav --r
 - Defaults are ZONOS3-Small Q4, `ko`, `any`, seed 42 and five takes without
   a reference. Both `--reference` and `--profile` default to three takes.
   Set `--takes 1` to `--takes 10` to override. Submit once per line.
+- The updated worker adds no age or regional accent. Put those requests
+  in `--direction`. Leave `--voice` at `any` to avoid a gender hint when
+  reusing a voice. Inspect `info.sampling.instruction` for the actual prompt.
 - Use an existing profile or permitted WAV with its exact spoken transcript
   directly. To keep a supplied recording unchanged, optionally run
   `comfy-bridge voice create ./voices/aria --reference clip.wav --reference-text "여기서 기다려."`.

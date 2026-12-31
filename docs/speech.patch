@@ -199,8 +199,8 @@ The standalone client installer never modifies a gateway.
 +        raise ValueError("Supply a reference WAV and its transcript together.")
 +    seed = integer(p.get("seed", 42), 0, 2147483647)
 +    takes = integer(p.get("takes", 5), 1, 10)
-+    role = {"any": "A single adult", "male": "An adult man", "female": "An adult woman"}[voice]
-+    lang = {"ko": "native Seoul Korean", "en": "native English"}[language]
++    role = {"any": "A single voice", "male": "A male voice", "female": "A female voice"}[voice]
++    lang = {"ko": "Korean", "en": "English"}[language]
 +    instruction = " ".join(filter(None, [
 +        f"{role} speaking {lang}.", direction,
 +        "Clean, dry studio dialogue. One voice only, no music or sound effects."
@@ -392,7 +392,7 @@ The standalone client installer never modifies a gateway.
 +    return files, info
 --- /dev/null
 +++ b/check_speech.py
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,80 @@
 +import asyncio,os,tempfile,unittest,wave
 +from unittest.mock import patch
 +from pathlib import Path
@@ -401,6 +401,27 @@ The standalone client installer never modifies a gateway.
 +D=Path(__file__).resolve().parent
 +
 +class ServerTests(unittest.TestCase):
++ def test_voice_instructions(self):
++    roles = {"any": "A single voice", "male": "A male voice", "female": "A female voice"}
++    studio = "Clean, dry studio dialogue. One voice only, no music or sound effects."
++    for lang, name in (("ko", "Korean"), ("en", "English")):
++        for voice, role in roles.items():
++            for reference in (False, True):
++                with self.subTest(language=lang, voice=voice, reference=reference):
++                    p = dict(text="Hi!", language=lang, voice=voice, takes=2)
++                    if reference:
++                        p.update(reference="source.wav", reference_text="Hello.")
++                    batch, transcript = s.prepare(p)
++                    self.assertEqual(transcript, "Hello." if reference else "")
++                    for row in batch:
++                        self.assertEqual(row["language"], lang)
++                        self.assertEqual(row["options"]["instruction"], f"{role} speaking {name}. {studio}")
++ def test_direction_is_preserved(self):
++    for direction in ("부산 사투리로 인사하는 여덟 살 아이.", "An adult speaking native Seoul Korean."):
++        batch, _ = s.prepare(dict(text="안녕!", direction=direction))
++        self.assertEqual(batch[0]["options"]["instruction"],
++                         f"A single voice speaking Korean. {direction} "
++                         "Clean, dry studio dialogue. One voice only, no music or sound effects.")
 + def test_bad_params(self):
 +    valid = {"text":"[laughs] 오늘은 내가 쏜다!"}
 +    self.assertEqual([r['seed'] for r in s.prepare(valid)[0]],[42,43,44,45,46])

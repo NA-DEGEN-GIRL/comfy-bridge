@@ -12,6 +12,15 @@ and three with either `--profile` or `--reference`. An explicit `--takes`
 always wins. The raw node default is unchanged. Take index `i` starts at 1 and uses
 `(seed + i - 1) % 2147483648`. The client submits once per line.
 
+The worker builds `info.sampling.instruction` from the voice hint, language,
+caller direction and studio recording instructions. With `voice=any` the first
+sentence is `A single voice speaking Korean.` or `A single voice speaking English.`
+The other hints use `A male voice` or `A female voice`. The same rule applies
+with and without a reference. Age and regional accent are left unspecified
+unless requested in `direction`. A reference can also influence both.
+Check the recorded instruction and `info.workflow_version` when comparing
+older takes. Updating the CLI alone does not update the worker.
+
 For [reference conditioning](../workflows/3d/speech-reference.json),
 `reference` is an uploaded WAV basename. Pair it with `reference_text`
 (1–300 characters of transcript). Both fields must be advertised as STRING

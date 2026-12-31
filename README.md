@@ -117,7 +117,10 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 어느 쪽에서든 `status ID`로 진행 상황을 확인하고 `fetch ID`로 결과를 받을 수 있어.
 
 대사는 `comfy-bridge speech "뒤로 물러나! 다리가 무너진다!" --direction "달려오는 동료에게 숨 가쁘게 외친다." --out ./voices`처럼 요청해.
-처음부터 참고 음성이 없어도 돼. `--direction`에 음역과 말투를 적고
+업데이트된 워커는 나이나 지역 억양을 미리 지정하지 않아. 필요하면 `--direction`에
+“부산 사투리로 손님을 반기는 할머니”처럼 적어. 참고 음성의 특성을 살리려면
+`--voice`는 기본값인 `any`로 두고 장면에 필요한 연기만 지시해.
+참고 음성이 없으면 `--direction`에 음역과 말투를 적고
 `gallery --root ./voices`에서 후보를 들어봐. 깨끗하고 대사가 온전한 후보를 고른 뒤
 [캐릭터별로 저장](#reuse-a-character-voice)해. 이미 쓸 수 있는 녹음이 있으면 바로 저장해도 돼.
 다음 대사부터는 같은 프로필과 장면별 연기 지시를 사용해. 항상 같은 녹음을 참고하지만
@@ -452,6 +455,9 @@ comfy-bridge speech "먼저 가. 금방 따라갈게." --reference actor.wav --r
   without a reference and three with `--reference` or `--profile`.
   Set `--takes` to any value from 1 to 10. Specify `--language en` for English.
   A seed alone cannot preserve a speaker across lines or execution modes.
+- The updated worker leaves age and accent open. Request them in `--direction`
+  when needed. With a reference, leave `--voice` at `any` for no gender hint.
+  Check `info.sampling.instruction` in the receipt and listen for the intended accent.
 - Use 1–300 characters including short inline cues, plus up to 500 characters
   for `--direction`. Spell out numbers and abbreviations as spoken. For long
   dialogue, split at natural pauses and check the end of each line.
