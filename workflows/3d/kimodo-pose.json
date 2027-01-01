@@ -1,0 +1,17 @@
+{
+  "1": {
+    "class_type": "Comfy3D_kimodo",
+    "inputs": {
+      "prompt": "A martial artist performs one fast right front kick and returns to guard.",
+      "seconds": 3.0,
+      "steps": 30,
+      "seed": 42,
+      "request_id": "",
+      "reference": "REPLACE_WITH_COMPLETED_MOTION_ID",
+      "reference_frame": 49,
+      "at": 1.9,
+      "prepare": 0,
+      "recover": 89
+    }
+  }
+}

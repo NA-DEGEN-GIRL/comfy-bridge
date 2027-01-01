@@ -45,7 +45,9 @@ function makeMotion(scene, key, clip) {
   const extent = new T.Box3();
   for (const f of data) for (const p of f) extent.expandByPoint(p);
   const center = extent.getCenter(V());
-  center.y = extent.min.y;
+  // Keep the measured floor fixed. Lifting each clip by its lowest point
+  // would hide the difference between a planted foot and one below ground.
+  center.y = clip.lowFeet ? 0 : extent.min.y;
   for (const f of data) for (const p of f) p.sub(center);
   const body = new T.Group();
   scene.add(body);
@@ -593,5 +595,9 @@ export function motionData(value) {
     }
     return f;
   });
-  return { positions, names: n, parents: p, fps: value.fps || 30 };
+  const low = value.low_feet;
+  const lowFeet = Array.isArray(low) && low.length === root.length &&
+    low.every((pair) => Array.isArray(pair) && pair.length === 2 &&
+      pair.every((v) => typeof v === "boolean")) ? low : null;
+  return { positions, names: n, parents: p, fps: value.fps || 30, lowFeet };
 }

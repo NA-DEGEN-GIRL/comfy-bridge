@@ -327,7 +327,7 @@ TASKS = {
         ],
     },
     "transition": {
-        "model": "MotionBricks or Kimodo, motion in-betweening",
+        "model": "MotionBricks or Kimodo SOMA-RP v1.2, motion in-betweening",
         "output": "joined BVH, SOMA-77 NPZ, motion JSON and seam metrics",
         "inputs": {
             "from_id": MOTION,
@@ -457,13 +457,37 @@ TASKS = {
         ],
     },
     "kimodo": {
-        "model": "Kimodo",
+        "model": "Kimodo SOMA-RP v1.2",
         "output": "motion BVH, NPZ and JSON",
+        "examples": {
+            "text": 'comfy-bridge kimodo "A boxer throws one punch." --submit-only',
+            "clip": 'comfy-bridge kimodo "A boxer throws one punch." --reference MOTION_ID --submit-only',
+            "pose": 'comfy-bridge kimodo "One right front kick." --reference MOTION_ID '
+                    '--reference-frame 49 --at 1.9 --prepare 0 --recover 89 --submit-only',
+        },
+        "rules": [
+            "Use text alone or add --reference with a completed motion ID to guide the start, middle and end.",
+            "For one timed pose use --reference-frame and --at together. Source frames start at 0 at the native fps.",
+            "The target rounds to the nearest output frame at 30 fps. Optional --prepare and --recover use "
+            "source poses before and after it. Leave at least 9 output frames on each requested side.",
+            "Inspect info.guidance, info.motion_review and the gallery. Pose matches and low feet are review aids.",
+        ],
+        "constraints": {"fps": 30, "source_frame_base": 0, "paired": ["reference_frame", "at"],
+                        "pose_requires": ["reference"], "min_hold_margin_frames": 9},
         "inputs": {
             "prompt": {"type": "text", "max_chars": 1200},
             "seconds": {"type": "float", "min": 1, "max": 10, "default": 3.0},
             "steps": {"type": "int", "min": 1, "max": 100, "default": 30},
             "seed": SEED,
+            "reference": {**MOTION, "default": None, "help": "Completed Kimodo, GEM-X or transition ID."},
+            "reference_frame": {"type": "int", "min": 0, "max": 8999, "default": None,
+                                "help": "Pose in the original clip, counted from zero."},
+            "at": {"type": "float", "min": 0, "max": 10, "default": None,
+                   "help": "Seconds in the result, before the end."},
+            "prepare": {"type": "int", "min": 0, "max": 8999, "default": None,
+                        "help": "Optional source frame for the preparatory stance."},
+            "recover": {"type": "int", "min": 0, "max": 8999, "default": None,
+                        "help": "Optional source frame for the return stance."},
         },
     },
     "gemx": {
@@ -616,6 +640,7 @@ def catalog():
         "examples_only": [
             "workflows/3d/trellis-native.json", "workflows/3d/segment-geosam2.json",
             "workflows/3d/speech-reference.json",
+            "workflows/3d/kimodo-pose.json",
         ],
     }
 
@@ -691,7 +716,7 @@ def add_inputs(parser, task):
             kwargs["help"] = (summary + " (default " + default + ")").strip()
         parser.add_argument("--" + name.replace("_", "-") if flag else name, **kwargs)
     parser.epilog = " ".join(TASKS[task].get("rules", []))
-    if task in ("trellis", "multiview", "gemx", "segment", "speech"):
+    if task in ("trellis", "multiview", "gemx", "segment", "speech", "kimodo"):
         # Keep the example copyable even when argparse would split --submit-only.
         parser.formatter_class = argparse.RawDescriptionHelpFormatter
         examples = TASKS[task]["examples"]
@@ -710,6 +735,8 @@ def add_inputs(parser, task):
             + "\nPixal3D, front and back\n" + examples["pixal3d_front_back"]
             + "\nUse both images for UltraTex too\n" + examples["trellis_front_back_ultratex"]
         )
+    elif task == "kimodo":
+        parser.description = "Generate motion with Kimodo 1.2\n" + "\n".join(examples.values())
     elif task == "gemx":
         parser.description = "Extract motion from a single-person video with GEM-X\n" + examples["video"]
     elif task == "speech":
@@ -780,6 +807,14 @@ def check_shape_support(node):
                 field=key,
                 exit_code=3,
             )
+
+
+def check_pose_support(node, params):
+    for key, expected in (("reference", "STRING"), ("reference_frame", "INT"), ("at", "FLOAT"),
+                          ("prepare", "INT"), ("recover", "INT")):
+        if key in params and _node_input(node, key)[0] != expected:
+            raise BridgeError("NODE_INCOMPATIBLE", "Update the Kimodo worker to use motion references.",
+                              field=key, exit_code=3)
 
 
 def check_reference_support(node):
@@ -975,6 +1010,8 @@ def validate(args):
         preset = constraints["quality_defaults"][args.quality]
     for key, spec in inputs.items():
         value = getattr(args, key)
+        if args.cmd == "kimodo" and value is None:
+            continue
         if args.cmd == "speech":
             if value is None or spec.get("client_only"):
                 continue
@@ -1063,6 +1100,21 @@ def validate(args):
             invalid("Pixal3D requires --resolution 1024.", "resolution")
         if args.engine == "trellis" and args.fov != 20:
             invalid("--fov is only supported by Pixal3D.", "fov")
+    if args.cmd == "kimodo":
+        if "reference" not in params and any(k in params for k in ("reference_frame", "at", "prepare", "recover")):
+            invalid("Select a completed motion with --reference before setting poses.", "reference")
+        if ("reference_frame" in params) != ("at" in params) or (
+            "at" not in params and ("prepare" in params or "recover" in params)
+        ):
+            invalid("Use --reference-frame and --at together for a timed pose.", "reference_frame")
+        if "at" in params:
+            frame, count = round(args.at * 30), round(args.seconds * 30)
+            if args.at >= args.seconds or frame >= count:
+                invalid("The target must round to a frame inside the output.", "at")
+            if args.prepare is not None and frame < 9:
+                invalid("Leave at least 9 frames before the target for --prepare.", "prepare")
+            if args.recover is not None and count - 1 - frame < 9:
+                invalid("Leave at least 9 frames after the target for --recover.", "recover")
     if args.cmd == "transition" and 0 < params["seconds"] < 0.4:
         invalid("Use 0.4 to 6 seconds for Kimodo or omit --seconds.", "seconds")
     if args.cmd in ("rig", "views", "segment") and args.part:

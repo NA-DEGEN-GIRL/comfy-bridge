@@ -66,6 +66,9 @@ const category = (j) =>
   Object.keys(groups).find((g) => groups[g].includes(j.task)) || "모두";
 const cpuShape = (j) => j.task === "segment" && j.info.engine === "cpu_shape";
 function engine(j) {
+  const model = j.task === "kimodo" ? j.info.engine : j.task === "transition" ? j.info.model : null;
+  const version = /^Kimodo-SOMA-RP-v(\d+\.\d+)$/.exec(model || "");
+  if (version) return "Kimodo " + version[1];
   if (j.task === "speech") return j.info.model || "음성 합성";
   if (j.task === "segment") return cpuShape(j) ? "CPU 형상 분리" : "GeoSAM2";
   if (j.task === "transition")
@@ -389,6 +392,34 @@ function details(j = active) {
         name === "unclassified" ? null : partColor(name, info.parts),
       );
   if (dur(j)) row(stats, "전체 길이", dur(j) + " · " + info.frames + "프레임");
+  if (info.guidance?.source) {
+    const g = info.guidance;
+    row(stats, "참조 모션", g.source.task + " · " + g.source.id.slice(0, 8));
+    if (g.source.fps && g.source.fps !== info.fps)
+      row(stats, "원본 → 결과 속도", g.source.fps + " fps → " + info.fps + " fps");
+    if (g.mode === "clip") row(stats, "참조 자세", "시작 · 중간 · 끝");
+    else {
+      const target = g.keys.find((k) => k.role === "target");
+      if (target) row(stats, "원본 → 목표", target.source_frame + " F → " + target.frame + " F");
+    }
+  }
+  const { ground, pose } = info.motion_review || {};
+  const hasTarget = Number.isFinite(pose?.target_mean_error_cm);
+  if (hasTarget) {
+    const cm = pose.target_mean_error_cm;
+    row(stats, "목표 자세 평균 오차", cm < 0.01 ? "0.01 cm 미만" : cm.toFixed(2) + " cm");
+    row(stats, "비슷한 자세 재등장",
+      pose.similar_checked === false || !Array.isArray(pose.similar_frames) ? "판별 보류" :
+      pose.similar_frames.length ? pose.similar_frames.map((n) => n + " F").join(" · ") : "감지되지 않음");
+  } else if (info.guidance?.mode === "clip" && pose?.key_mean_error_cm?.length === 3) {
+    const worst = Math.max(...pose.key_mean_error_cm);
+    row(stats, "참조 자세 중 가장 큰 오차", worst < 0.01 ? "0.01 cm 미만" : worst.toFixed(2) + " cm");
+  }
+  if (ground) {
+    row(stats, "접지 추정 구간 발끝 속도", ground.mean_toe_speed_cm_s == null
+      ? "측정 구간 없음" : ground.mean_toe_speed_cm_s.toFixed(2) + " cm/s");
+    row(stats, "지면 아래 최대 깊이", ground.below_floor_mm.toFixed(1) + " mm");
+  }
   if (info.interior_frames) {
     row(stats, "생성한 중간 구간", info.interior_frames + "프레임");
     row(stats, "이음새 프레임", info.join_frames.join(" → "));
@@ -408,6 +439,14 @@ function details(j = active) {
     row(stats, "BVH 단위", "cm · 미터로 가져올 때 ×0.01");
   if (j.task !== "speech" && j.note.score) row(stats, "사선 실루엣 IoU", j.note.score);
   out.append(stats);
+  if (ground) {
+    const note = create("details", "files");
+    note.append(create("summary", "", "모션 수치 읽는 법"),
+      create("p", "intro", "발끝이 2.5 cm 이하이고 발목이 9.5 cm 이하인 상태가 4프레임 이상 이어지면 접지로 추정합니다. 속도는 이 구간 안쪽의 수평 이동량으로 계산합니다. 지면 아래 깊이는 발끝 기준입니다."));
+    if (hasTarget) note.append(create("p", "intro",
+      "자세 오차는 목표 시점에서 원본과 비교한 주요 관절 15개의 평균 거리입니다. 손목·발목이 골반 기준으로 목표 자세에서 벗어났다가 다시 가까워지면 유사한 자세로 표시합니다. 실제 타격 여부는 장면에서 확인하세요."));
+    out.append(note);
+  }
   if (j.task === "speech" && info.direction) {
     const direction = create("div", "cut");
     direction.append(create("h3", "", "연기 지시"), create("p", "intro", info.direction));
@@ -735,6 +774,85 @@ function pane(j, i, token) {
     }
   });
 }
+function seekFrame(m, index) {
+  playing = false;
+  sec = Math.max(0, Math.min(m.clip.positions.length - 1, index)) / m.clip.fps;
+  tickMotion();
+}
+function currentFrame(m) {
+  // Division by a non-integer frame period can otherwise land one frame early.
+  return Math.min(m.clip.positions.length - 1, Math.floor(sec * m.clip.fps + 1e-7));
+}
+function motionMarks(m, prefix) {
+  const { clip, j } = m, count = clip.positions.length;
+  const guided = j.info.guidance?.keys || [];
+  const similar = j.info.motion_review?.pose?.similar_frames || [];
+  const labels = { start: "시작", middle: "중간", end: "끝", prepare: "준비", target: "목표", recover: "복귀" };
+  const marks = guided.filter((k) => Object.hasOwn(labels, k.role))
+    .map((k) => ({ ...k, text: labels[k.role] }));
+  for (const frame of similar) marks.push({ frame, text: "유사 자세", role: "similar" });
+  if (clip.lowFeet && j.info.motion_review?.ground?.below_floor_mm > 0) {
+    const left = clip.names.indexOf("LeftToeEnd"), right = clip.names.indexOf("RightToeEnd");
+    if (left >= 0 && right >= 0) {
+      const height = (f) => Math.min(f[left][1], f[right][1]);
+      const frame = clip.positions.reduce((best, f, n) =>
+        height(f) < height(clip.positions[best]) ? n : best, 0);
+      marks.push({ frame, text: "발끝 최저점", role: "lowest" });
+    }
+  }
+  const controls = create("div", "motionControls");
+  if (prefix) controls.append(create("strong", "", prefix));
+  for (const [label, step] of [["−1 F", -1], ["+1 F", 1]]) {
+    const jump = button(label, () => seekFrame(m, currentFrame(m) + step));
+    jump.title = (prefix || "") + (step < 0 ? "이전 프레임" : "다음 프레임");
+    controls.append(jump);
+  }
+  for (const k of marks.sort((a, b) => a.frame - b.frame)) {
+    const jump = button(k.text + " " + k.frame + " F", () => seekFrame(m, k.frame), k.role);
+    jump.title = (k.source_frame != null ? "원본 " + k.source_frame + " F → " : "") +
+      (k.frame / clip.fps).toFixed(3) + "초";
+    controls.append(jump);
+  }
+  $("seams").append(controls);
+  if (!clip.lowFeet) return;
+  const feet = create("div", "footTracks");
+  // Both strips advance on the shared playback clock. Reserve the label and gap.
+  const fraction = count / clip.fps / frames;
+  feet.style.width = "calc(39px + (100% - 39px) * " + fraction + ")";
+  feet.title = "접지 추정 구간 · 누르면 해당 시점으로 이동";
+  m.cursor = create("div", "frameCursor");
+  for (const [side, text] of ["왼발", "오른발"].entries()) {
+    const row = create("div", "footRow"), strip = create("div", "footStrip");
+    row.append(create("span", "", text), strip);
+    let start = null;
+    for (let f = 0; f <= count; ++f) {
+      if (clip.lowFeet[f]?.[side]) {
+        start ??= f;
+      } else if (start !== null) {
+        const band = create("i");
+        band.style.left = 100 * start / count + "%";
+        band.style.width = 100 * (f - start) / count + "%";
+        band.title = text + " 접지 추정 · " + start + "–" + (f - 1) + " F";
+        strip.append(band);
+        start = null;
+      }
+    }
+    strip.onclick = (e) => {
+      const box = strip.getBoundingClientRect();
+      seekFrame(m, Math.floor((e.clientX - box.left) / box.width * count));
+    };
+    if (!side) {
+      for (const k of marks) {
+        const mark = create("i", "keyLine " + k.role);
+        mark.style.left = (k.frame + 0.5) / count * 100 + "%";
+        strip.append(mark);
+      }
+      strip.append(m.cursor);
+    }
+    feet.append(row);
+  }
+  $("seams").append(feet);
+}
 function timeline() {
   const clips = models.filter((m) => m.clip);
   $("timeline").hidden = !clips.length;
@@ -745,17 +863,14 @@ function timeline() {
   $("seams").replaceChildren();
   for (const m of clips) {
     const j = m.j;
+    motionMarks(m, clips.length > 1 ? (m === clips[0] ? "A" : "B") : "");
     if (!j.info.join_frames) continue;
     const [a, b] = j.info.join_frames,
       total = m.clip.positions.length;
     const track = create("div", "track");
     const cuts = [0, a + 1, b, total];
     ["앞 동작", "연결", "뒤 동작"].forEach((label, i) => {
-      const btn = button(label, () => {
-        playing = false;
-        sec = cuts[i] / m.clip.fps;
-        tickMotion();
-      });
+      const btn = button(label, () => seekFrame(m, cuts[i]));
       btn.style.flex = String(cuts[i + 1] - cuts[i]);
       btn.title = label + " " + cuts[i] + "–" + (cuts[i + 1] - 1);
       track.append(btn);
@@ -771,12 +886,17 @@ function tickMotion() {
   $("time").textContent = sec.toFixed(2) + " / " + frames.toFixed(2) + " s";
   for (const m of models) {
     if (!m.clip || !m.scene) continue;
-    let n = Math.min(m.clip.positions.length - 1, Math.floor(sec * m.clip.fps));
+    const n = currentFrame(m);
+    if (m.cursor) {
+      m.cursor.style.left = (n + 0.5) / m.clip.positions.length * 100 + "%";
+      m.cursor.hidden = sec >= m.clip.positions.length / m.clip.fps;
+    }
     m.scene.draw(n);
     let join = m.j.info.join_frames,
       which = join ? (n <= join[0] ? 0 : n < join[1] ? 1 : 2) : -1;
-    m.phase.textContent =
-      (join ? ["앞 동작 · ", "연결 · ", "뒤 동작 · "][which] : "") + n + " F";
+    const low = m.clip.lowFeet?.[n];
+    const feet = low && (low[0] || low[1]) ? ((low[0] && low[1] ? "양발" : low[0] ? "왼발" : "오른발") + " 접지 추정 · ") : "";
+    m.phase.textContent = feet + (join ? ["앞 동작 · ", "연결 · ", "뒤 동작 · "][which] : "") + n + " F";
     m.phase.classList.toggle("bridge", which === 1);
   }
 }

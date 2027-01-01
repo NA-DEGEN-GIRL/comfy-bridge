@@ -28,6 +28,54 @@ def gallery_commands(jobs):
 
 
 class GalleryTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "Node.js needed to run the gallery formatter")
+    def test_motion_commands_keep_the_pose_and_zero_frame(self):
+        ref = "b" * 32
+        options = dict(prompt="One right front kick.", seconds=3, steps=30, seed=42)
+        jobs = [
+            dict(task="kimodo", note={}, info=dict(options=options | extra)) for extra in (
+                {}, {"reference": ref},
+                dict(reference=ref, reference_frame=49, at=1.9, prepare=0, recover=89),
+                dict(reference=ref, reference_frame=0, at=0),
+            )
+        ]
+        for job, command in zip(jobs, gallery_commands(jobs), strict=True):
+            args = parser().parse_args(shlex.split(command)[1:])
+            params, uploads, dependencies = preflight(args)
+            self.assertEqual(params, job["info"]["options"])
+            self.assertFalse(uploads)
+            self.assertEqual(ref in dependencies, "reference" in params)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js needed for gallery rendering")
+    def test_motion_details_distinguish_clip_and_timed_pose(self):
+        app = files("comfy_bridge").joinpath("web", "app.js").read_text(encoding="utf8")
+        block = app[app.index("  if (info.guidance?.source)"):app.index("  if (info.interior_frames)")]
+        js = """function render(info) {
+          const stats = [], row = (rows, label, text) => rows.push([label, text]);
+        """ + block + """
+          return stats;
+        }
+        console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(0, "utf8")).map(render)));
+        """
+        data = [{"engine": "Kimodo-SOMA-RP-v1.1"}]
+        for mode in ("clip", "pose"):
+            review = {"ground": {"mean_toe_speed_cm_s": None, "below_floor_mm": 2.1},
+                      "pose": {"key_mean_error_cm": [0, 0, 0]}}
+            if mode == "pose":
+                review["pose"].update(target_mean_error_cm=0, similar_frames=[11])
+            data.append(dict(fps=30, guidance=dict(source=dict(task="gemx", id="b" * 32, fps=24), mode=mode,
+                                           keys=[dict(role="target", frame=57, source_frame=49)]),
+                             motion_review=review))
+        legacy, clip, timed = json.loads(subprocess.check_output(
+            ["node", "-e", js], input=json.dumps(data).encode(), timeout=10))
+        self.assertEqual(legacy, [])
+        self.assertEqual(dict(clip)["참조 자세"], "시작 · 중간 · 끝")
+        self.assertIn("참조 자세 중 가장 큰 오차", dict(clip))
+        self.assertEqual(dict(timed)["원본 → 결과 속도"], "24 fps → 30 fps")
+        self.assertNotIn("목표 자세 평균 오차", dict(clip))
+        self.assertEqual(dict(timed)["원본 → 목표"], "49 F → 57 F")
+        self.assertEqual(dict(timed)["비슷한 자세 재등장"], "11 F")
+
     def test_running_gallery_owns_its_port(self):
         with tempfile.TemporaryDirectory() as root, serve(root, 0, assets={}) as first:
             with self.assertRaises(BridgeError) as error:

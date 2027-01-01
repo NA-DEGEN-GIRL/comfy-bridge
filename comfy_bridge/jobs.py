@@ -14,6 +14,7 @@ from .transport import NETWORK_ERRORS
 from .workflows import (
     TASKS,
     check_face_support,
+    check_pose_support,
     check_reference_support,
     check_shape_support,
     check_size_support,
@@ -216,6 +217,19 @@ def submit(client, args, inputs, rid):
                 "INVALID_DEPENDENCY",
                 "Use a name listed in info.parts of a completed segment job that exported part GLBs.",
             )
+        if args.cmd == "kimodo":
+            info = result.get("info") or {}
+            count, fps = info.get("frames"), info.get("fps")
+            if (type(count) is not int or not 1 <= count <= 9000
+                    or type(fps) not in (int, float) or not 1 <= fps <= 240
+                    or not any(f.get("filename") == "motion.npz" for f in result.get("files", []))):
+                raise BridgeError("INVALID_DEPENDENCY", "Expected a motion with frame metadata and motion.npz.")
+            if "at" not in params and count < 3:
+                raise BridgeError("INVALID_DEPENDENCY", "Clip guidance needs at least three source frames.")
+            for key in ("reference_frame", "prepare", "recover"):
+                if params.get(key, -1) >= count:
+                    raise BridgeError("INVALID_INPUT", f"{key} must be a source frame from 0 to {count - 1}.",
+                                      field=key)
         if args.cmd == "transition":
             info = result.get("info", {})
             count = info.get("frames")
@@ -247,6 +261,8 @@ def submit(client, args, inputs, rid):
                         "Retain at most 8820 source frames in total at 30 Hz.",
                     )
     node = client.prepare(args.cmd, args.gpu_wait)
+    if args.cmd == "kimodo" and "reference" in params:
+        check_pose_support(node, params)
     if args.cmd == "segment" and "context_id" not in params:
         check_shape_support(node)
     if "reference" in uploads:

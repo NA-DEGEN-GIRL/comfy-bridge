@@ -1,5 +1,65 @@
 # Protocol and recovery
 
+## Kimodo motion
+
+CLI 1.19 supports optional poses on `Comfy3D_kimodo`. Generation and Kimodo
+transitions use the installed SOMA-RP v1.2 model. The model has no version
+selector. Existing receipts keep their recorded version. For new results
+read `info.engine` on generation, `info.model` on Kimodo transitions, and
+`info.model_revision` and `info.model_sha256` on both paths.
+
+| CLI | API | Meaning |
+| --- | --- | --- |
+| `--reference` | `reference` | Completed Kimodo, GEM-X or transition ID on this gateway. The original `motion.npz` must still be available. |
+| `--reference-frame` | `reference_frame` | Native source frame indexed from zero. Use with `at`. |
+| `--at` | `at` | Time in seconds on the new motion's clock. Use with `reference_frame`. |
+| `--prepare` | `prepare` | Optional native source frame for the stance before the timed pose. |
+| `--recover` | `recover` | Optional native source frame for the stance after the timed pose. |
+
+The CLI omits unused parameters. The ComfyUI widgets use an empty reference
+and −1 for unselected numeric controls. When only a reference is supplied,
+the source must have at least three frames. First, middle (count divided by
+two, rounded down) and last frames guide corresponding output poses. A timed
+pose replaces those three defaults. The source pose includes world root
+position and orientation. A reference guides poses and does not transfer
+body shape, detailed finger motion or every movement in the source.
+
+Both duration and target use nearest-frame rounding at 30 Hz, with exact
+ties going to the even frame. Keep the target inside the resulting clip.
+With preparation or recovery leave at least 9 frames on the corresponding
+side. The worker samples nearby poses at offsets of 2 and 6 output frames,
+converting offsets to native time and skipping unavailable or duplicate
+source samples. Context stops at an explicit stance on the same side.
+Stances use automatic timing. Inspect the actual mapping
+in `info.guidance.keys` (`role`, `source_frame`, `frame`) and the source ID,
+rate, count and verified NPZ hash under `info.guidance.source`. Use the
+[API example](../workflows/3d/kimodo-pose.json) with a real ID and valid
+frame numbers. Legacy nodes without the requested inputs fail before POST.
+
+### Motion review
+
+For new Kimodo and transition outputs `motion-data.json.low_feet` contains
+left and right booleans for each frame. A run of at least four frames with
+toe end at or below 2.5 cm and ankle at or below 9.5 cm counts as near the
+floor. The original `foot_contacts` labels stay separate. Under
+`info.motion_review.ground` the mean horizontal toe speed in cm/s uses only
+the center pair of each four-frame window. `stable_pairs` counts those
+pairs across both feet. Zero pairs gives a null mean. `below_floor_mm` is
+the largest depth below Y=0 across both toe ends.
+
+For guided output `info.motion_review.pose.key_mean_error_cm` follows key
+order and measures mean world-space position error over 15 body joints.
+A timed key also reports `target_frame`, `target_mean_error_cm` and
+`similar_frames`. Similarity uses both wrists and ankles relative to the
+pelvis. With `similar_method=pelvis-yaw-v2` the worker first aligns the
+horizontal hip axes. At least one extremity must be 18 cm away for two
+consecutive frames. A return of all four to within 10 cm of their target
+offsets marks a candidate. Only the closest frame per return is listed,
+at least six frames from the target. A degenerate hip direction or a missed
+target sets `similar_checked=false`. Repeated poses can be intentional. These estimates
+cannot certify a single strike, a collision or contact on a retargeted mesh.
+The local gallery lets you step by frame and inspect pose and foot markers.
+
 ## Speech
 
 CLI 1.14.0 adds [`Comfy3D_speech`](../workflows/3d/speech.json).

@@ -165,6 +165,67 @@ class BridgeTests(unittest.TestCase):
     def call(self, *args, expected=0):
         return self.invoke(*self.direct, *args, "--json", expected=expected)
 
+    def motion_source(self, frames=90, fps=30):
+        r = self.server.job = receipt()
+        r["files"][0]["filename"] = "motion.npz"
+        r["info"] = {"frames": frames, "fps": fps}
+        self.server.node_info = {"input": {"optional": {
+            "reference": ["STRING"], "reference_frame": ["INT"], "at": ["FLOAT"],
+            "prepare": ["INT"], "recover": ["INT"],
+        }}}
+        return r
+
+    def test_kimodo_text_and_pose_graphs(self):
+        self.call("kimodo", "walk", "--submit-only")
+        self.assertEqual(set(self.server.prompt["1"]["inputs"]), {"prompt", "request_id", "steps", "seed", "seconds"})
+        sample = json.loads((ROOT / "workflows/3d/kimodo-pose.json").read_text())["1"]["inputs"]
+        self.motion_source()
+        self.call("kimodo", sample["prompt"], "--reference", RID, "--reference-frame", "49",
+                  "--at", "1.9", "--prepare", "0", "--recover", "89", "--submit-only")
+        actual = self.server.prompt["1"]["inputs"]
+        self.assertEqual(actual, dict(sample, reference=RID, request_id=actual["request_id"]))
+        self.assertFalse(self.server.uploads)
+
+    def test_kimodo_clip_and_zero_time_pose(self):
+        for task, extra in (("gemx", []), ("transition", ["--reference-frame", "0", "--at", "0"])):
+            self.motion_source(fps=24)["task"] = task
+            self.call("kimodo", "walk", "--reference", RID, *extra, "--submit-only")
+            graph = self.server.prompt["1"]["inputs"]
+            self.assertEqual(graph["reference"], RID)
+            self.assertEqual(graph.get("at"), 0 if extra else None)
+            self.assertNotIn("prepare", graph)
+
+    def test_kimodo_invalid_pose_stops_offline(self):
+        ref = ["--reference", RID]
+        pose = [*ref, "--reference-frame", "49"]
+        for extra in (["--reference", "file.npz"], ["--at", "1"], ["--reference-frame", "4"],
+                      [*ref, "--recover", "2"], [*ref, "--at", "0"], pose,
+                      [*pose, "--at", "nan"], [*pose, "--at", "2.999"], [*pose, "--at", "3"],
+                      [*pose, "--at", "0.2", "--prepare", "0"], [*pose, "--at", "2.7", "--recover", "0"]):
+            with self.subTest(extra=extra):
+                self.call("kimodo", "kick", *extra, expected=2)
+        self.assertFalse(self.server.calls)
+
+    def test_kimodo_bad_reference_stops_before_wake(self):
+        for field in ("--prepare", "--recover", "--reference-frame"):
+            self.motion_source(60)
+            extra = [] if field == "--reference-frame" else ["--reference-frame", "0"]
+            data = self.call("kimodo", "kick", "--reference", RID, *extra, "--at", "1", field, "60", expected=2)
+            self.assertEqual(data["error"]["code"], "INVALID_INPUT")
+        for changes in ({"task": "speech"}, {"status": "running"}, {"files": []}, {"info": {"fps": 0, "frames": 5}}):
+            self.motion_source().update(changes)
+            data = self.call("kimodo", "walk", "--reference", RID, expected=2)
+            self.assertEqual(data["error"]["code"], "INVALID_DEPENDENCY")
+        self.assertTrue(all(m == "GET" and not wake and path in ("comfy3d/health", "comfy3d/jobs/" + RID)
+                            for m, path, wake in self.server.calls))
+
+    def test_kimodo_no_silent_fallback(self):
+        self.motion_source()
+        del self.server.node_info["input"]["optional"]["at"]
+        data = self.call("kimodo", "kick", "--reference", RID, "--reference-frame", "9", "--at", "1", expected=3)
+        self.assertEqual(data["error"]["code"], "NODE_INCOMPATIBLE")
+        self.assertFalse(any(m == "POST" for m, _, _ in self.server.calls))
+
     def test_offline_catalog(self):
         data = self.invoke("--json", "capabilities")["data"]
         self.assertEqual(set(data["tasks"]), set(TASKS))
@@ -180,6 +241,7 @@ class BridgeTests(unittest.TestCase):
             omitted = {
                 "segment": {"view", "parts"},
                 "speech": {"reference", "reference_text", "profile"},
+                "kimodo": {"reference", "reference_frame", "at", "prepare", "recover"},
             }.get(task, {"max_size_mb"})
             expected = {
                 "file" if key == "source" else key

@@ -38,7 +38,7 @@ Input
 │  └─ Override with --takes 1–10 → WAV + Ogg per seed → caller chooses
 └─ Motion → joint data
    ├─ Video of one person → gemx   → GEM-X
-   ├─ Text description    → kimodo → Kimodo
+   ├─ Text + optional poses → kimodo → Kimodo 1.2
    └─ Two motion job IDs  → transition (choose an engine)
       ├─ --engine motionbricks → automatic transition length
       └─ --engine kimodo       → configurable length and optional prompt
@@ -101,7 +101,7 @@ applies the motion to that rig, checks contact and makes edits in Blender.
 │  └─ --takes로 1~10개 지정 가능 → 시드별 WAV와 OGG 반환 → 호출한 쪽에서 선택
 └─ 모션 데이터 만들기
    ├─ 한 사람이 나오는 영상 → gemx → GEM-X로 동작 추출
-   ├─ 동작 설명 → kimodo → Kimodo로 동작 생성
+   ├─ 동작 설명 + 선택한 참조 자세 → kimodo → Kimodo 1.2로 동작 생성
    └─ 모션 작업 ID 두 개 → transition → 연결 엔진 직접 선택
       ├─ MotionBricks → 연결 시간 자동 결정
       └─ Kimodo → 연결 시간과 동작 설명 지정 가능
@@ -203,7 +203,7 @@ Use the actual 32-character lowercase ID in place of `JOB_ID` or `VIEWS_ID`. Eve
 | [`multiview`](#prepare-multiple-views) | TRELLIS.2 by default (2–4 views) or explicit Pixal3D (1–4 views) | Textured GLB, metrics, inputs |
 | [`speech`](#generate-local-dialogue) | **ZONOS3-Small Q4** for one speaker | 1–10 WAV and Ogg pairs, per-take timings and seeds |
 | [`gemx`](#choose-motion-inputs) | **GEM-X** for motion extraction from a single-person video | NPZ, JSON and PT |
-| `kimodo` | Kimodo from a motion description | BVH, NPZ and JSON |
+| `kimodo` | Kimodo 1.2 from text with optional motion guidance | BVH, NPZ and JSON |
 | `transition` | MotionBricks or Kimodo between two clips | BVH, NPZ, joint preview and transition report |
 | [`rig`](#rig-a-mesh) | **SkinTokens** from a mesh | Skinned GLB |
 | [`segment`](#split-a-mesh-into-parts) | **CPU shape splitting** by default from a static GLB or mesh job ID | Grouped GLB and individual parts |
@@ -575,7 +575,30 @@ on the posed character.
 
 ### Generate or join motion
 
-Use `kimodo` to generate motion from text. To join clips, pass two completed
+Kimodo SOMA-RP v1.2 generates motion at 30 fps. The default is 3 seconds,
+30 steps and seed 42. A prompt is enough. A completed Kimodo, GEM-X or
+transition job on the same gateway can guide the new motion.
+
+```sh
+comfy-bridge kimodo "One right front kick, then return to guard." --submit-only
+comfy-bridge kimodo "One right front kick, then return to guard." --reference MOTION_ID --submit-only
+comfy-bridge kimodo "One right front kick, then return to guard." --reference MOTION_ID --reference-frame 49 --at 1.9 --prepare 0 --recover 89 --submit-only
+```
+
+The second example uses the first, middle and last poses of the source.
+The third assumes a 90-frame reference. It puts source frame 49 at 1.9 s
+(output frame 57), using frame 0 to prepare and frame 89 to recover.
+Choose the frames by inspecting the original, counting from 0. Both stance
+flags are optional. Nearby poses are included automatically. See the
+[timing rules and review fields](docs/protocol.md#kimodo-motion).
+
+기본은 설명만으로 생성합니다. 참조 모션 ID만 넣으면 시작·중간·끝 자세를 참고합니다.
+원하는 순간이 있다면 갤러리에서 원본을 멈추고 프레임 번호를 확인하세요.
+`--reference-frame`에는 원본 번호를, `--at`에는 결과에서 원하는 시점(초)을 넣습니다.
+준비·복귀 자세가 필요한 경우에만 `--prepare`와 `--recover`에 원본 프레임 번호를 넣으세요.
+접지 표시는 발끝과 발목 높이로 추정합니다. 타격 판정과 캐릭터별 보정은 게임 쪽에서 확인하세요.
+
+To join clips, pass two completed
 Kimodo, GEM-X or transition job IDs to `transition`. Cuts are inclusive, zero-based indices in each source. At 30 Hz keep at least four frames per side and at most 8,820 source frames total. The default `align` changes the second clip’s yaw and ground-plane position. Choose `world` for a gap inside one clip. MotionBricks chooses its own duration. Kimodo supports a prompt and 0.4–6 s of new motion (default 1 s). Inspect the transition report for the cuts, placement, seam metrics, interpolation baseline and hand policy. Motion BVH distances are in centimetres, JSON and NPZ positions in metres. Use 0.01 to convert BVH distances to metres.
 
 ```sh

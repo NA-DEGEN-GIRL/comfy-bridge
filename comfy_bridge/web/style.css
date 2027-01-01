@@ -592,6 +592,62 @@ a.file {
   gap: 6px;
   margin: 8px 0 0;
 }
+.motionControls, .footRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+.motionControls {
+  flex-wrap: wrap;
+}
+.motionControls button {
+  font-size: 11px;
+  padding: 4px 7px;
+}
+.motionControls .target {
+  border-color: #e9b465;
+  color: #ffce89;
+  background: #433527;
+}
+.motionControls .similar, .motionControls .lowest {
+  color: #f6a99a;
+}
+.footRow span {
+  width: 34px;
+  line-height: 15px;
+  color: #becbd0;
+}
+.footStrip {
+  position: relative;
+  flex: 1;
+  height: 9px;
+  border-radius: 2px;
+  background: #334048;
+  cursor: crosshair;
+}
+.footStrip i {
+  position: absolute;
+  height: 100%;
+  background: #63bdac;
+  border-radius: 2px;
+}
+.footRow + .footRow .footStrip i {
+  background: #809ec7;
+}
+.footStrip .keyLine, .frameCursor {
+  position: absolute;
+  z-index: 1;
+  top: -2px;
+  height: 28px;
+  width: 2px;
+  background: #d8e2eb;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.footStrip .target { background: #ffbf67; width: 4px; }
+.footStrip .similar, .footStrip .lowest { background: #eb927d; }
+.frameCursor { background: white; box-shadow: 0 0 3px #152126; }
 .track {
   display: flex;
   align-items: stretch;
