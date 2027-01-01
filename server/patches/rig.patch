@@ -1,0 +1,146 @@
+diff --git a/demo.py b/demo.py
+index a2cb3a2..1322a92 100755
+--- a/demo.py
++++ b/demo.py
+@@ -127,6 +127,8 @@ def post_bpy_payload(endpoint: str, payload):
+         request_payload = {"payload_path": payload_path}
+         response = requests.post(
+             f"{BPY_SERVER}/{endpoint}",
++            headers={"X-Rig-Session": __import__("os").environ["COMFY3D_RIG_SESSION"]},
++            timeout=300,
+             data=object_to_bytes(request_payload),
+         )
+         response.raise_for_status()
+diff --git a/src/data/datapath.py b/src/data/datapath.py
+index 268123a..dabeedf 100755
+--- a/src/data/datapath.py
++++ b/src/data/datapath.py
+@@ -39,7 +39,7 @@ class BpyServerLazyAsset(LazyAsset):
+     """workaround while bpy is working in multiple threads"""
+     def load(self) -> 'Asset':
+         try:
+-            asset = bytes_to_object(requests.get(f"{BPY_SERVER}/load", data=object_to_bytes(self.path)).content)
++            asset = bytes_to_object(requests.get(f"{BPY_SERVER}/load", headers={"X-Rig-Session": __import__("os").environ["COMFY3D_RIG_SESSION"]}, timeout=300, data=object_to_bytes(self.path)).content)
+             if isinstance(asset, str):
+                 raise RuntimeError(f"bpy server failed: {asset}")
+             assert isinstance(asset, Asset)
+diff --git a/src/rig_package/parser/bpy.py b/src/rig_package/parser/bpy.py
+index fc33b8c..6170126 100755
+--- a/src/rig_package/parser/bpy.py
++++ b/src/rig_package/parser/bpy.py
+@@ -24,6 +24,16 @@ class BpyParser(AbstractParser):
+                 bpy.data.objects.remove(obj, do_unlink=True)
+         armature = get_armature()
+         if armature is None:
++            # Static glTF parents are not bones. Keep their transforms when
++            # reparenting these meshes to a single newly created armature.
++            bpy.context.view_layer.update()
++            nested = [(ob, ob.matrix_world.copy()) for ob in bpy.data.objects
++                      if ob.type == 'MESH' and ob.parent is not None]
++            for ob, world in nested:
++                ob.parent = None
++                ob.matrix_world = world
++            if nested:
++                bpy.context.view_layer.update()
+             bones = None
+             joint_names = None
+             parents = None
+@@ -642,10 +652,21 @@ def make_asset(
+         for i in range(N):
+             skin = asset.skin[asset.get_vertex_slice(i)]
+             ob = objects[mesh_names[i]]
++            if skin.shape != (len(ob.data.vertices), len(joint_names)):
++                raise ValueError("Skin dimensions do not match mesh vertices and joints")
++            # A GLB may instance the same mesh at different poses. Weights
++            # are stored on mesh data and must be independent per object.
++            if ob.data.users > 1:
++                ob.data = ob.data.copy()
++            # Remove old groups directly. Passing out-of-range vertex indices
++            # to VertexGroup.remove can crash bpy on small accessories.
++            ob.vertex_groups.clear()
+             armature_b = bpy.data.objects[armature_name]
+             ob.select_set(True)
+             armature_b.select_set(True)
++            bpy.context.view_layer.objects.active = armature_b
+             bpy.ops.object.parent_set(type='ARMATURE_NAME')
++            ob.select_set(False)
+             # sparsify
+             argsorted = np.argsort(-skin, axis=1)
+             vertex_group_reweight = skin[np.arange(skin.shape[0])[..., None], argsorted]
+@@ -654,9 +675,6 @@ def make_asset(
+                 group_per_vertex = vertex_group_reweight.shape[-1]
+             if not do_not_normalize:
+                 vertex_group_reweight = vertex_group_reweight / vertex_group_reweight[..., :group_per_vertex].sum(axis=1)[...,None]
+-            # clean vertex groups first in case skin exists
+-            for name in joint_names:
+-                ob.vertex_groups[name].remove(range(990))
+             for v, w in enumerate(skin):
+                 for ii in range(group_per_vertex):
+                     j = argsorted[v, ii]
+@@ -822,4 +840,4 @@ def transfer_rigging(
+         target_asset.skin = source_skin[idx]
+     
+     BpyParser.export(target_asset, export_path, use_origin=True, **kwargs)
+-    clean_bpy()
+\ No newline at end of file
++    clean_bpy()
+diff --git a/src/server/bpy_server.py b/src/server/bpy_server.py
+index 913eac2..004a308 100755
+--- a/src/server/bpy_server.py
++++ b/src/server/bpy_server.py
+@@ -29,6 +29,12 @@ def run():
+     result_queue = queue.Queue()
+     
+     app = bottle.Bottle()
++    import secrets
++    token = os.environ["COMFY3D_RIG_SESSION"]
++    @app.hook("before_request")
++    def verify_local_client():
++        if not secrets.compare_digest(request.get_header("X-Rig-Session", ""), token):
++            bottle.abort(403, "Invalid Blender session")
+     
+     @app.route('/load', method='GET') # type: ignore
+     def load():
+@@ -61,7 +67,7 @@ def run():
+         response.content_type = 'application/octet-stream'  # type: ignore
+         return payload
+     
+-    def run_server(): bottle.run(app, host='0.0.0.0', port=BPY_PORT, server='tornado')
++    def run_server(): bottle.run(app, host='127.0.0.1', port=BPY_PORT, server='tornado')
+     threading.Thread(target=run_server, daemon=False).start()
+     
+     while True:
+diff --git a/src/server/spec.py b/src/server/spec.py
+index f2ca6d7..d7076ed 100755
+--- a/src/server/spec.py
++++ b/src/server/spec.py
+@@ -1,3 +1,4 @@
++from __future__ import annotations
+ from dataclasses import dataclass
+ from torch import Tensor
+ from typing import Dict, Optional, List, Tuple
+@@ -7,14 +8,13 @@ import os
+ import torch
+ 
+ from ..rig_package.info.asset import Asset
+-from ..model.tokenrig import TokenRig
+ 
+ PORT = 59875
+ SERVER = f"http://localhost:{PORT}"
+ TMP_CKPT_DIR = "./tmp_ckpt"
+ 
+-BPY_PORT = 59876
+-BPY_SERVER = f"http://localhost:{BPY_PORT}"
++BPY_PORT = int(os.environ.get("ASSET_AUTO_BPY_PORT", "59876"))
++BPY_SERVER = f"http://127.0.0.1:{BPY_PORT}"
+ 
+ @dataclass
+ class TensorPacket:
+@@ -70,6 +70,7 @@ def get_model(
+     hf_path: Optional[str]=None,
+     device='cuda',
+ ) -> TokenRig:
++    from ..model.tokenrig import TokenRig
+     model = TokenRig.load_from_system_checkpoint(checkpoint_path=ckpt_path)
+     if hf_path is not None:
+         from transformers import AutoModel

@@ -2,7 +2,18 @@
 
 Run 3D, motion and dialogue jobs from a terminal or an agent. Both hosts use the same commands. A workstation uses a short-lived OpenSSH tunnel. The machine running the gateway connects to its own loopback interface. The only client runtime dependencies are Python 3.11+ and, for SSH mode, the system OpenSSH client.
 
-**For live jobs you need a compatible Comfy3D gateway and matching ComfyUI output nodes.** This repository provides the client, API examples and tests. It does not install the gateway, nodes or models. A stock ComfyUI port will fail the identity check.
+**Start here** · [New GPU server or workstation migration (한국어)](docs/rebuild.ko.md) · [Server setup (English)](server/README.md) · [Kimodo 1.2 사용법](docs/kimodo.ko.md)
+
+**Live jobs require the Comfy3D gateway and nine custom output nodes.** A stock ComfyUI port fails the identity check. The [server directory](server/) supplies the gateway, workers, browser integration, user service template, pinned source and model manifests, and separate setup commands. The CLI installer only installs the client. Supply your own GPU selection, model access and local storage.
+
+| What changed? | Where to start |
+| --- | --- |
+| New laptop, same GPU server | [Install the CLI](#install-from-a-git-checkout), configure SSH and run `doctor`. Leave the server running. |
+| New Ubuntu GPU host | [Stage the reference server](server/README.md), install dependencies, verify weights, then connect the CLI. |
+| Moving saved jobs and character voices | [Migration checklist](docs/rebuild.ko.md#move-data). Preserve IDs, receipts and the private data they reference. |
+| Need a quick inventory | Run `python server/models.py plan` offline. For a local install, run `python server/models.py verify all --root PATH`. |
+
+**새 PC에서 시작할 때**는 [한국어 구축·이전 설명서](docs/rebuild.ko.md)를 먼저 읽는다. 기존 GPU 서버를 계속 쓰는 경우와 새 서버까지 설치하는 경우를 구분했다. [AI에게 그대로 전달할 작업 지시](docs/rebuild.ko.md#agent)도 포함한다.
 
 Use this project if you want an agent to submit a job on one computer, recover it by ID from another and verify every downloaded file. For an existing ComfyUI deployment, start with the [gateway contract](docs/protocol.md#gateway-contract) and [API graphs](workflows/3d/). The [loopback test server](tests/test_bridge.py) shows how to exercise the client without a live worker.
 
@@ -575,6 +586,8 @@ on the posed character.
 
 ### Generate or join motion
 
+[Kimodo 1.2 실전 안내](docs/kimodo.ko.md) covers the matching CLI and ComfyUI controls, frame selection, timing examples and review.
+
 Kimodo SOMA-RP v1.2 generates motion at 30 fps. The default is 3 seconds,
 30 steps and seed 42. A prompt is enough. A completed Kimodo, GEM-X or
 transition job on the same gateway can guide the new motion.
@@ -682,4 +695,4 @@ python -m unittest discover -s tests -v
 
 Tests use synthetic data and a loopback HTTP stub. They do not require a GPU. For a live check, compare passive doctor responses on both machines, submit one small job, fetch on both, and compare the SHA-256 values with each other and with the receipt. Repeat in the other direction. See [the release checklist](docs/protocol.md#release-checklist).
 
-Only the reusable client, documentation, tests and sanitized examples belong in Git. Keep credentials, site deployment files, storage and GPU policies, request journals, assets and results outside the checkout. A local `.private/` directory is explicitly ignored. The client never reads it automatically.
+Keep the reusable client and portable server sources in Git. Keep real site deployments, credentials, storage and GPU policies, request journals, model binaries, assets and results outside the checkout. A local `.private/` directory is explicitly ignored. The client never reads it automatically.

@@ -1,0 +1,22 @@
+[Unit]
+Description=Comfy3D local GPU gateway and ComfyUI
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart=/bin/bash -c '. ./env.sh && exec .venv/bin/python -u gateway.py'
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=35
+KillMode=control-group
+NoNewPrivileges=true
+UMask=0077
+LimitNOFILE=65536
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=COMFYUI_DISABLE_PRODUCT_TIPS=1
+
+[Install]
+WantedBy=default.target

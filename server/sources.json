@@ -1,0 +1,10 @@
+{
+  "ComfyUI": ["Comfy-Org/ComfyUI", "81ede5430d11d1b4020e8bf0d84fbf990896696e"],
+  "vendor/kimodo/source": ["nv-tlabs/kimodo", "1aece8c124d73d255ceff5086d983b844c9f4e94"],
+  "vendor/GEM-X": ["NVlabs/GEM-X", "4aef1452e5df171deff4f293c08e643eb450981e"],
+  "vendor/SkinTokens": ["VAST-AI-Research/SkinTokens", "273b691d35989d71cd17ff2895fdc735097b92d1"],
+  "vendor/local-parts/GeoSAM2": ["VAST-AI-Research/GeoSAM2", "b5de23c60ab487d407b623d394a1614f9714761c"],
+  "source/mv-adapter": ["huanngzh/MV-Adapter", "4277e0018232bac82bb2c103caf0893cedb711be"],
+  "source/trellis": ["pwilkin/trellis.cpp", "6b9d57fb556641497e5b1e09a4b6b021e9c551c5"],
+  "source/audio": ["0xShug0/audio.cpp", "b39e1e16387117a3c3bab881617958f9efb4a25e"]
+}

@@ -1,6 +1,10 @@
 # Protocol and recovery
 
+For a new deployment follow the [server setup](../server/README.md) or [한국어 복원 절차](rebuild.ko.md). The reference worker already incorporates the historical speech and rig fixes. Apply the standalone patches only when maintaining a compatible older deployment.
+
 ## Kimodo motion
+
+See [Kimodo 1.2 사용법](kimodo.ko.md) for paired CLI and ComfyUI examples.
 
 CLI 1.19 supports optional poses on `Comfy3D_kimodo`. Generation and Kimodo
 transitions use the installed SOMA-RP v1.2 model. The model has no version

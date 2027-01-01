@@ -1,0 +1,72 @@
+{
+  "reference": {
+    "vendor/trellis-mv/libcublas.so.12.8.4.1": {
+      "bytes": 116388640,
+      "sha256": "031ce6c2cbfbb9468f040527cab5c599069ce5609e73e28f87503881063eac21"
+    },
+    "vendor/trellis-mv/libcublasLt.so.12.8.4.1": {
+      "bytes": 751771728,
+      "sha256": "10b5e6631cf8115c661eb895ed1533826308b58f7956466f53d236a40c9b622c"
+    },
+    "vendor/trellis-mv/libcudart.so.12.8.90": {
+      "bytes": 728800,
+      "sha256": "c3a75b33af334a3486d197dbd1584a2985183ba4688d237a2be5f2f679329920"
+    },
+    "vendor/trellis-mv/libggml-base.so.0.24.0": {
+      "bytes": 948800,
+      "sha256": "40ef34ac392b119aa8b5627497bb00468203d1c8c3cda54bb2e61c96871c7bce"
+    },
+    "vendor/trellis-mv/libggml-cpu.so.0.24.0": {
+      "bytes": 1086568,
+      "sha256": "e44ff8746a5a343cbe0d3c6905582fd60f1ccfc1522438c386af9e4d0bb4130d"
+    },
+    "vendor/trellis-mv/libggml-cuda.so.0.24.0": {
+      "bytes": 78295088,
+      "sha256": "115b3181f84ed5916f6b43988749e2f0b38f60ce3ed25bfc1e5581199186ded5"
+    },
+    "vendor/trellis-mv/libggml.so.0.24.0": {
+      "bytes": 60360,
+      "sha256": "15eb825c53ec8c593d6b51941b666c71dbe0207bb395a6b0938153a74053659e"
+    },
+    "vendor/trellis-mv/revision": {
+      "bytes": 41,
+      "sha256": "ac9e9d72a65c4eac711ae3f33245bb8f17aa97d613b6a897a822577b939376e0"
+    },
+    "vendor/trellis-mv/trellis-cli": {
+      "bytes": 2696720,
+      "sha256": "6ff8a39880549086c2d630624b0b9f5d7ffe619f70bf9b8138d8923cffc4aa8c"
+    },
+    "vendor/zonos3-small/audiocpp_cli": {
+      "bytes": 79392472,
+      "sha256": "c787cd4f6aede293e8a327c769a0068927b7ed4bff057baab54b62f2e50e66a5"
+    },
+    "vendor/zonos3-small/lib/libcublas.so.13": {
+      "bytes": 54198912,
+      "sha256": "5589b43e2aae4790ccb2abd22733eae0b6d4fe9503dcc4dbfe219fd857ddac41"
+    },
+    "vendor/zonos3-small/lib/libcublasLt.so.13": {
+      "bytes": 508260928,
+      "sha256": "ac76bbb85d74313bba0d71029c71389616205f4018c8ff31d57c38f6e61100bd"
+    },
+    "vendor/zonos3-small/lib/libcudart.so.13": {
+      "bytes": 773920,
+      "sha256": "c7eaa64c99c20484b7401352aff99a8c5ab947abaab3a9bbb70142312da1fe18"
+    },
+    "vendor/zonos3-small/model_specs/zonos3_small.json": {
+      "bytes": 7395,
+      "sha256": "5c34f4653b08910cc3cd30bc52afcd0121edd7de3393ab12f355240cc6de2276"
+    },
+    "vendor/zonos3-small/revision.txt": {
+      "bytes": 41,
+      "sha256": "564eef2e59585f1b79851a583d579c481f98e519f0f9b07eed10f8e657049c5a"
+    },
+    "vendor/zonos3-small/weights.sha256": {
+      "bytes": 323,
+      "sha256": "ecb5fee755b6e202b5475324c2c1bb09c86282ea71feb24664ccf9056d4a9387"
+    },
+    "vendor/blender/blender": {
+      "bytes": 163613240,
+      "sha256": "e3ce4e960a2fd3beb1f9d2299e38b3804475ccd395193013aec239a4b75bfbfe"
+    }
+  }
+}

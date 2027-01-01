@@ -2,3 +2,5 @@
 *.py text eol=lf
 *.toml text eol=lf
 *.json text eol=lf
+# Unified diffs preserve upstream indentation on empty context lines.
+server/patches/rig.patch whitespace=-blank-at-eol

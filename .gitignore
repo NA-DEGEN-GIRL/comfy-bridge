@@ -17,6 +17,25 @@
 !/docs/*.md
 !/docs/rig-multi.patch
 !/docs/speech.patch
+!/server/README.md
+!/server/*.py
+!/server/*.json
+!/server/locks/*.txt
+!/server/patches/rig.patch
+!/server/runtime/*.py
+!/server/runtime/modules/*/*.py
+!/server/runtime/comfy3d.js
+!/server/runtime/comfy-3d.service
+!/server/runtime/env.sh
+!/server/runtime/native-ui.json
+!/server/runtime/mesh_simplify.mjs
+!/server/runtime/meshopt_simplifier.mjs
+!/server/runtime/meshopt-LICENSE.md
+!/server/runtime/deploy/kimodo-source.json
+!/server/runtime/vendor/mv-adapter/raster.cpp
+!/server/runtime/vendor/mv-adapter/hashes.json
+!/server/runtime/vendor/zonos3-small/revision.txt
+!/server/runtime/vendor/zonos3-small/weights.sha256
 !/.github/workflows/test.yml
 
 **/__pycache__/
@@ -28,6 +47,7 @@
 **/*secret*
 **/*credential*
 **/*token*
+!/server/runtime/modules/parts/local_parts_inference_worker.py
 **/*.pem
 **/*.key
 **/*.toml
